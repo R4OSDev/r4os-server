@@ -495,7 +495,7 @@
     try{
       if(action==='sdk_custom'){
         dialogJob=null;dialogGeneration=U.generation;dialogTrigger=node;
-        U.open('Custom SDK release','<form id="sdk-custom-url"><label>SDK release URL<input type="url" name="release_url" required value="'+E(sdkCustom||sdkChoice)+'" placeholder="https://github.com/R4OSDev/r4os-sdk/releases/tag/v0.64.145"></label><div class="form-actions"><button type="submit" class="button primary">Use URL</button><button type="button" class="button subtle" data-action="close-dialog">Cancel</button></div><p class="form-message" role="alert"></p></form>');return;
+        U.open('Custom SDK release','<form id="sdk-custom-url"><label>SDK release URL<input type="url" name="release_url" required value="'+E(sdkCustom||sdkChoice)+'" placeholder="https://github.com/R4OSDev/r4os-core/releases/tag/v0.64.145"></label><div class="form-actions"><button type="submit" class="button primary">Use URL</button><button type="button" class="button subtle" data-action="close-dialog">Cancel</button></div><p class="form-message" role="alert"></p></form>');return;
       }
       if(action==='sdk_refresh'){
         const ctx=U.current;try{if(await readSdk(ctx,true)){sdkError='';applySdk();pollSdk(ctx);}}catch(error){sdkError=error.message;applySdk();}return;

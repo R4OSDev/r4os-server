@@ -87,10 +87,10 @@ def publish_index(store):
 
 def release_base(url):
     parsed = urlsplit(url)
-    match = re.fullmatch(r'/R4OSDev/r4os-sdk/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)', parsed.path)
+    match = re.fullmatch(r'/R4OSDev/r4os-core/releases/tag/(v[0-9]+\.[0-9]+\.[0-9]+)', parsed.path)
     if parsed.scheme != 'https' or parsed.netloc != 'github.com' or parsed.query or parsed.fragment or not match:
-        raise ValueError('Use an official R4OSDev/r4os-sdk GitHub release URL.')
-    return 'https://github.com/R4OSDev/r4os-sdk/releases/download/'+match[1]+'/', match[1][1:]
+        raise ValueError('Use an official R4OSDev/r4os-core GitHub release URL.')
+    return 'https://github.com/R4OSDev/r4os-core/releases/download/'+match[1]+'/', match[1][1:]
 
 
 def fetch(context, url, path, *, expected=None, size=None, limit=2*1024**3):
@@ -152,6 +152,10 @@ def validate_manifest(manifest, version):
     for field in ('profiles', 'toolsets', 'tools', 'component_sets', 'sources', 'system_libraries', 'policy', 'sdk_source', 'assets'):
         if field not in manifest: raise ValueError('Missing SDK release field: '+field)
     source = manifest['sdk_source']
+    for binding, part in ((source, 'SDK'), (manifest['sources'].get('contract', {}), 'Contract')):
+        if (binding.get('repository') != 'https://github.com/R4OSDev/r4os-core.git'
+                or binding.get('source_subdir') != part or not re.fullmatch('[0-9a-f]{40}', binding.get('commit', ''))):
+            raise ValueError('The SDK release must identify the SDK and Contract sources in Core.')
     if not re.fullmatch('[0-9a-f]{40}', source.get('commit', '')) or source.get('dirty'):
         raise ValueError('A regular SDK package requires an exact clean SDK source identity.')
 

@@ -367,7 +367,8 @@ def inspect(context, name, remote=True):
         local["status"] = "unknown"
     try:
         from .profiles import scan, validate
-        local.update(validate(context, target, scan(target, repo["display_name"])))
+        from .core import is_core
+        local.update(validate(context, target, scan(target, repo["display_name"], core_repository=is_core(repo))))
     except (OSError, ValueError) as error:
         local.update(profile={"ready": False, "reason": str(error)})
     store.local(name, local)

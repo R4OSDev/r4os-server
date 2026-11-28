@@ -13,8 +13,8 @@ import urllib.request
 from . import catalog, connections, sdk_packages, toolsets
 from .store import now
 
-REPOSITORY = 'https://api.github.com/repos/R4OSDev/r4os-sdk'
-CACHE_KEY = 'sdk-release-catalog'
+REPOSITORY = 'https://api.github.com/repos/R4OSDev/r4os-core'
+CACHE_KEY = 'core-sdk-release-catalog'
 _refresh_lock = threading.Lock()
 
 
@@ -56,7 +56,7 @@ def _manifest(url):
 
 def release_record(item):
     tag = str(item['tag_name'])
-    url = 'https://github.com/R4OSDev/r4os-sdk/releases/tag/'+quote(tag, safe='')
+    url = 'https://github.com/R4OSDev/r4os-core/releases/tag/'+quote(tag, safe='')
     record = {'release_id': item['id'], 'tag': tag, 'version': tag.removeprefix('v'),
               'release_url': url, 'published_at': item.get('published_at'),
               'prerelease': bool(item.get('prerelease')), 'supported': False, 'reason': '', 'custom': False}

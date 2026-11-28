@@ -115,7 +115,7 @@ def validate(context, root, discovered):
             else:
                 if module['id']=='distribution-tools' and 'Get-R4SdkBuildContext' not in (Path(root)/'Tools/Distribution.ps1').read_text(encoding='utf-8-sig'):
                     raise ValueError('Update the Distribution source to an SDK-profile-aware revision before building.')
-                if module['id']=='kernel' and 'RustToolchain.json' in (Path(root)/'Build.ps1').read_text(encoding='utf-8-sig'):
+                if module['id']=='kernel' and 'RustToolchain.json' in (Path(root)/module.get('source_subdir','')/'Build.ps1').read_text(encoding='utf-8-sig'):
                     raise ValueError('Update the Kernel source to an SDK-profile-aware revision before building.')
                 role = 'native' if module['id'].startswith('native-') else 'kernel' if module['id'] == 'kernel' else 'recovery' if module['id'] == 'recovery' else 'host'
                 choices = [key for key,value in package['manifest']['profiles'].items() if value['role'] == role]
@@ -129,9 +129,10 @@ def validate(context, root, discovered):
     return discovered
 
 
-def scan(root, name, *, archive=False):
+def scan(root, name, *, archive=False, core_repository=False):
     root = Path(root)
-    if archive: files=[p.relative_to(root).as_posix() for p in sorted(root.rglob('*.R4MF'))]
+    if core_repository: files=[]
+    elif archive: files=[p.relative_to(root).as_posix() for p in sorted(root.rglob('*.R4MF'))]
     else:
         result = subprocess.run(['git','-C',root,'ls-files','-z','--','*.R4MF'],env=clean_env(),capture_output=True,check=True,timeout=15)
         files=result.stdout.decode('utf-8').split('\0')
@@ -166,6 +167,23 @@ def scan(root, name, *, archive=False):
         "r4os-sdk": [("sdk-tools", "SDK tools", "HostTools", "Zig")],
         "r4os-distribution": [("distribution-tools", "Image tools", "HostTools", "Zig")],
     }
+    if core_repository:
+        from .core import TARGETS
+        labels = {"kernel": ("Production kernel","ELF","Rust"), "contract-tools": ("Contract tools","HostTools","Zig"),
+                  "sdk-tools": ("SDK tools","HostTools","Zig")}
+        for target, part in TARGETS.items():
+            label, kind, language = labels[target]
+            component = root / part
+            if not (component / 'build.zig.zon').is_file() and not (component / 'Cargo.toml').is_file():
+                errors.append('Missing Core component: '+part)
+                continue
+            item = {"id": target, "name": label, "kind": kind, "language": language, "scope": "none", "validated": False, "source_subdir": part}
+            from . import build_targets
+            try:
+                item = build_targets.versioned(item, lambda path: (root/path).read_text(encoding='utf-8-sig') if (root/path).is_file() else None)
+            except ValueError as error:
+                errors.append(str(error))
+            modules.append(item)
     for key, label, kind, language in special.get(name, []):
         modules.append({"id": key, "name": label, "kind": kind, "language": language, "scope": "none", "validated": False})
     if name=='r4os-libraries':

@@ -61,7 +61,7 @@ class SDKTests(unittest.TestCase):
         self.assertFalse(value['releases'][-1]['supported'])
         with patch.object(sdk_catalog.catalog,'public_json',side_effect=AssertionError('cache bypassed')):
             self.assertEqual(sdk_catalog.overview(self.store)['releases'][1]['state'],'active')
-        custom='https://github.com/R4OSDev/r4os-sdk/releases/tag/v0.64.148'
+        custom='https://github.com/R4OSDev/r4os-core/releases/tag/v0.64.148'
         with patch.object(sdk_catalog.catalog,'public_json',return_value=(release('0.64.148',148),{})) as request,patch.object(sdk_catalog,'_manifest',return_value='1'*64):
             sdk_catalog.custom_release(self.store,custom)
             self.assertTrue(sdk_catalog.overview(self.store,custom_url=custom)['releases'][0]['custom'])
@@ -82,7 +82,7 @@ class SDKTests(unittest.TestCase):
         cache=self.store.setting(sdk_catalog.CACHE_KEY);self.store.set(sdk_catalog.CACHE_KEY,dict(cache,attempted=0))
         with patch.object(self.store,'enqueue',side_effect=AssertionError('Read queued work')),patch.object(sdk_catalog.catalog,'public_json',side_effect=AssertionError('WebApp attempted Internet access')):
             self.assertFalse(sdk_catalog.overview(self.store)['catalog']['refreshing'])
-            unknown=sdk_catalog.overview(self.store,custom_url='https://github.com/R4OSDev/r4os-sdk/releases/tag/v0.64.999')
+            unknown=sdk_catalog.overview(self.store,custom_url='https://github.com/R4OSDev/r4os-core/releases/tag/v0.64.999')
             self.assertFalse(unknown['catalog']['refreshing'])
             self.assertIn('Refresh',unknown['releases'][0]['reason'])
         # Only an explicit refresh action queues a deduplicated worker job.
@@ -184,7 +184,7 @@ class SDKTests(unittest.TestCase):
         context.phase('Checking the package');self.assertTrue(self.store.job(progress_job['id'])['result']['progress']['indeterminate'])
 
     def test_sdk_parallel_selection_and_legacy_actions_share_one_mutation_slot(self):
-        value={'release_url':'https://github.com/R4OSDev/r4os-sdk/releases/tag/v0.64.146'}
+        value={'release_url':'https://github.com/R4OSDev/r4os-core/releases/tag/v0.64.146'}
         with ThreadPoolExecutor(max_workers=6) as pool:
             jobs=list(pool.map(lambda _:self.store.enqueue('sdk_select','sdk',value),range(6)))
         self.assertEqual(len({j['id'] for j in jobs}),1)
@@ -302,5 +302,5 @@ class SDKTests(unittest.TestCase):
 
     def test_verified_repeat_reuses_immutable_package_offline(self):
         with patch.object(sdk_packages,'verify',return_value={'verified':True}) as verify,patch.object(sdk_packages,'fetch',side_effect=AssertionError('network used')):
-            result=sdk_packages.import_release(self.context,{'release_url':'https://github.com/R4OSDev/r4os-sdk/releases/tag/v0.64.145'})
+            result=sdk_packages.import_release(self.context,{'release_url':'https://github.com/R4OSDev/r4os-core/releases/tag/v0.64.145'})
         self.assertTrue(result['unchanged']);verify.assert_called_once()

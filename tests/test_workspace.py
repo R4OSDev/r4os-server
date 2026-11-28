@@ -48,7 +48,7 @@ class WorkspaceTests(unittest.TestCase):
             for path in ('/api/repositories/state','/api/repositories/items/example/build'):
                 self.assertEqual(call(api,path)[0],200)
             for path in ('/api/sdk/releases','/api/sdk/releases?refresh=1',
-                         '/api/sdk/releases?release_url=https%3A%2F%2Fgithub.com%2FR4OSDev%2Fr4os-sdk%2Freleases%2Ftag%2Fv0.64.218'):
+                         '/api/sdk/releases?release_url=https%3A%2F%2Fgithub.com%2FR4OSDev%2Fr4os-core%2Freleases%2Ftag%2Fv0.64.218'):
                 self.assertEqual(call(sdk_api,path)[0],200)
             self.assertEqual(call(sdk_api,'/api/sdk/projects/example','PUT',
                                  {'sdk_id':None,'libraries':[],'development_id':None})[0],200)

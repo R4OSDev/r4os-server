@@ -27,7 +27,8 @@ def inventory(store):
         jobs={row['id']:json.loads(row['payload']) for row in db.execute('SELECT id,payload FROM jobs')}
     for folder in sorted((root/'Workspaces').glob('*')):
         payload=jobs.get(folder.name)
-        source=folder/'Repositories/SDK/build.zig.zon'
+        source=folder/'Repositories/Core/SDK/build.zig.zon'
+        if not source.exists():source=folder/'Repositories/SDK/build.zig.zon'
         version=None
         try:
             if source.is_file():

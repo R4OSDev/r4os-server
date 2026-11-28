@@ -11,7 +11,7 @@ def execute(context,root,owner,module,tools,output):
     package=sdk_packages.get(context.store,manifest['sdk_id'])
     selected=context.job['payload']['sdk_profile'];profile=selected['profile']
     resolved=sdk_packages.resolve(context,package['id'],profile)
-    sdk=root/'Repositories/SDK';zig=tools/'Install/Toolchains/Zig/zig'
+    sdk=root/'Repositories/Core/SDK';zig=tools/'Install/Toolchains/Zig/zig'
     output.mkdir(parents=True,exist_ok=True)
     if module['id']=='kernel':
         if 'Sdk' not in (owner/'Build.ps1').read_text(encoding='utf-8-sig') or 'RustToolchain.json' in (owner/'Build.ps1').read_text(encoding='utf-8-sig'):

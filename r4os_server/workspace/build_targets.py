@@ -19,7 +19,7 @@ def targets(repo):
         if any(part.lower() in NONPRODUCTION for part in PurePosixPath(path).parts):
             continue
         version = module.get('version')
-        if not path:
+        if not path and not module.get('source_subdir'):
             profile = repo['local'].get('profile', {})
             version = (profile.get('cargo_package_version') or profile.get('package_version')) if module.get('language') == 'Rust' else (profile.get('package_version') or profile.get('cargo_package_version'))
         item = dict(module, version=version or '')
@@ -113,13 +113,24 @@ def versioned(module, read):
         version = versions[0] if len(versions) == 1 else ''
         source = item['manifest']
     else:
-        zone = read('build.zig.zon')
-        cargo = read('Cargo.toml')
+        prefix = item.get('source_subdir', '')
+        if prefix:
+            from .core import TARGETS
+            if prefix != TARGETS.get(item['id']):
+                raise ValueError('Invalid Core source directory.')
+            prefix += '/'
+        zone = read(prefix+'build.zig.zon')
+        cargo = read(prefix+'Cargo.toml')
         match = re.search(r'\.version\s*=\s*"([^"]+)"', zone or '')
         cargo_version = tomllib.loads(cargo or '').get('package', {}).get('version', '')
         use_cargo = bool(cargo_version) and (item.get('language') == 'Rust' or not match)
         version = cargo_version if use_cargo else match.group(1) if match else ''
-        source = 'Cargo.toml' if use_cargo else 'build.zig.zon'
+        source = prefix+('Cargo.toml' if use_cargo else 'build.zig.zon')
+        if item['id']=='kernel' and prefix:
+            kernel_version=re.search(r'(?m)^KERNEL_VERSION=([0-9.]+)\s*$', (read(prefix+'VERSION.R4S') or '').lstrip('\ufeff'))
+            if kernel_version:
+                version=kernel_version[1]
+                source=prefix+'VERSION.R4S'
     if not isinstance(version, str) or not VERSION.fullmatch(version):
         raise ValueError('This target needs a valid MAJOR.MINOR.PATCH version in its project manifest.')
     item.update(version=version, version_manifest=source)

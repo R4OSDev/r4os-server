@@ -7,6 +7,7 @@ import tempfile
 import time
 from urllib.parse import quote
 
+from .core import is_core, TARGETS
 from . import build_targets, catalog, profiles
 from .store import under
 
@@ -64,7 +65,8 @@ def targets(context,repo,client,commit):
             if any(part.lower() in build_targets.NONPRODUCTION for part in path.parts):continue
             manifest=relative.endswith('.R4MF')
             native=repo['display_name']=='r4os-libraries' and len(path.parts)==3 and path.parts[1:]==('Tools','Build.ps1')
-            if not (manifest or relative in ('Cargo.toml','build.zig.zon') or native):continue
+            core_file=is_core(repo) and len(path.parts)==2 and path.parts[0] in TARGETS.values() and path.name in ('Cargo.toml','build.zig.zon','VERSION.R4S')
+            if not (manifest or relative in ('Cargo.toml','build.zig.zon') or core_file or native):continue
             if entry.get('type')!='blob' or entry.get('mode') not in ('100644','100755'):
                 raise ValueError('Source metadata must be a regular Git file: '+relative)
             if len(contents)>=512:raise ValueError('Too many production manifests.')
@@ -81,7 +83,7 @@ def targets(context,repo,client,commit):
                 raise ValueError('Production metadata exceeds its size limit.')
             target=under(Path(folder),relative);target.parent.mkdir(parents=True,exist_ok=True);target.write_text(text)
             contents[relative]=text
-        discovered=profiles.scan(folder,repo['display_name'],archive=True)
+        discovered=profiles.scan(folder,repo['display_name'],archive=True,core_repository=is_core(repo))
         if discovered['profile']['errors']:raise ValueError('; '.join(discovered['profile']['errors'])[:2000])
         result=[]
         for module in build_targets.targets({'local':discovered}):

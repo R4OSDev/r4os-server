@@ -246,7 +246,7 @@ def install(context, value):
     manifest_path = path/'toolset.json'
     manifest = {'schema':2,'id':key,'status':'installing','sdk_id':package['id'],
                 'sdk_profile_sources':sdk_packages.provenance(package)['profile_sources'],'created':now(),
-                'installed_tools':names,'versions':{},'sources':{'SDK':{'repository':'r4os-sdk','version':package['manifest']['sdk_version'],
+                'installed_tools':names,'versions':{},'sources':{'SDK':{'repository':package['manifest']['sdk_source']['repository'], 'source_subdir':package['manifest']['sdk_source'].get('source_subdir',''),'version':package['manifest']['sdk_version'],
                 'commit':package['manifest']['sdk_source']['commit']}}}
     write_json(manifest_path,manifest)
     try:

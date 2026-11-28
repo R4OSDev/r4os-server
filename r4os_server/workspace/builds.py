@@ -9,7 +9,7 @@ import shutil
 import subprocess
 import tarfile
 
-from . import catalog, sdk_packages, sdk_projects, toolsets
+from . import core, catalog, sdk_packages, sdk_projects, toolsets
 from .profiles import fields
 from .process import clean_env
 from .store import identifier, now, under
@@ -17,7 +17,7 @@ from .toolsets import active, clone_snapshot, digest, write_json
 
 ROLES = {"r4os-app-":"Apps","r4os-games-":"Apps","r4os-service-":"Services","r4os-diagnostic-":"Diagnostics",
          "r4os-driver-":"Drivers","r4os-protocol-":"Protocols","r4os-subsystem-":"Subsystems"}
-CENTRAL = {"r4os-kernel":"Kernel","r4os-sdk":"SDK","r4os-contract":"Contract","r4os-libraries":"Libraries",
+CENTRAL = {"r4os-core":"Core","r4os-kernel":"Kernel","r4os-sdk":"SDK","r4os-contract":"Contract","r4os-libraries":"Libraries",
            "r4os-distribution":"Distribution","r4os-recovery":"Recovery"}
 
 
@@ -63,6 +63,8 @@ def inputs(store,value):
         sources[source['name']]=source['local']['commit']
     payload={'target':module['id'],'module':module,'commit':local['commit'],'toolset':tools['id'],'sdk_id':package['id'],
              'sdk_profile':declared,'source_dependencies':sources,'additional_libraries':options['libraries'],'development_id':options['development_id']}
+    if core.is_core(repo):
+        payload['source_binding']=core.binding(module, local['commit'], package)
     return repo,payload
 
 
@@ -83,7 +85,7 @@ def owner_relative(name, module=None, identity=None):
     raise ValueError("No owner build adapter is available for this repository.")
 
 
-def snapshot(context, name, commit, destination):
+def snapshot(context, name, commit, destination, *, subtree=None):
     repo = context.store.require_repository(name)
     original = catalog.repository_path(context.store, repo)
     dirty, _ = context.git(original, "status", "--porcelain=v1", "--untracked-files=normal")
@@ -92,7 +94,9 @@ def snapshot(context, name, commit, destination):
     destination = Path(destination)
     destination.mkdir(parents=True)
     archive = destination.parent / (destination.name + ".source.tar")
-    context.git(original, "archive", "--format=tar", "--output=" + str(archive), commit)
+    if subtree and (not core.is_core(repo) or subtree != 'Kernel'):
+        raise ValueError('Unknown source subtree.')
+    context.git(original, "archive", "--format=tar", "--output=" + str(archive), commit+':'+subtree if subtree else commit)
     try:
         with tarfile.open(archive) as source:
             source.extractall(destination, filter="data")
@@ -126,9 +130,9 @@ def workspace(context,tools,key):
     (root/'Repositories').mkdir(parents=True)
     manifest=sdk_packages.strict_json((tools/'toolset.json').read_bytes())
     paths=toolsets.package_paths(context.store,manifest)
-    copy_sources(paths['SDK'],root/'Repositories/SDK')
-    for name in ('Contract','Libraries'):
-        copy_sources(paths[name],root/'Repositories'/name)
+    copy_sources(paths['SDK'],root/'Repositories/Core/SDK')
+    copy_sources(paths['Contract'],root/'Repositories/Core/Contract')
+    copy_sources(paths['Libraries'],root/'Repositories/Libraries')
     (root/'Repositories/Recovery').symlink_to(paths['Recovery'],target_is_directory=True)
     (root/'Repositories/Tools').symlink_to(paths['HostTools'],target_is_directory=True)
     (root/'Install').symlink_to(tools/'Install',target_is_directory=True)
@@ -138,14 +142,14 @@ def workspace(context,tools,key):
 
 
 def configure_owner(root,owner,tools,output):
-    if owner in (root/'Repositories/SDK',root/'Repositories/Contract',root/'Repositories/Libraries',root/'Repositories/Recovery'):
+    if owner in (root/'Repositories/Core/SDK',root/'Repositories/Core/Contract',root/'Repositories/Libraries',root/'Repositories/Recovery'):
         return  # SDK-bound source originals include their location-only Settings.
     values={'WORKSPACE_ROOT':str(root),'REPOSITORIES_ROOT':str(root/'Repositories'),
-            'SDK_ROOT':str(root/'Repositories/SDK'),'CONTRACT_ROOT':str(root/'Repositories/Contract'),
-            'LIBRARIES_ROOT':str(root/'Repositories/Libraries'),'KERNEL_ROOT':str(root/'Repositories/Kernel'),
+            'SDK_ROOT':str(root/'Repositories/Core/SDK'),'CONTRACT_ROOT':str(root/'Repositories/Core/Contract'),
+            'LIBRARIES_ROOT':str(root/'Repositories/Libraries'),'KERNEL_ROOT':str(root/'Repositories/Core/Kernel'),
             'DISTRIBUTION_ROOT':str(root/'Repositories/Distribution'),'INSTALL_ROOT':str(tools/'Install'),
             'DEVKIT_ROOT':str(tools/'Install'),'ARTIFACTS_ROOT':str(output),'ZIG_ROOT':str(tools/'Install/Toolchains/Zig'),
-            'RUST_TOOLS_ROOT':str((root/'Repositories/SDK').resolve().parent/'Tools'),
+            'RUST_TOOLS_ROOT':str(root/'Repositories/Tools'),
             'APPS_ROOT':'Apps','SERVICES_ROOT':'Services','DIAGNOSTICS_ROOT':'Diagnostics','DRIVERS_ROOT':'Drivers',
             'PROTOCOLS_ROOT':'Protocols','SUBSYSTEMS_ROOT':'Subsystems','LIMINE_ROOT':str(tools/'Install/Boot/Limine'),
             'QEMU_ROOT':str(tools/'Install/Emulation/QEMU'),'DISTRIBUTION_OUTPUT_ROOT':'Distribution',
@@ -186,7 +190,7 @@ def prepare_library_bindings(context,root,tools):
 def module_build(context,root,owner,module,tools,output):
     manifest=sdk_packages.strict_json((tools/'toolset.json').read_bytes())
     paths=toolsets.package_paths(context.store,manifest)
-    sdk,contract,libraries=root/'Repositories/SDK',root/'Repositories/Contract',root/'Repositories/Libraries'
+    sdk,contract,libraries=root/'Repositories/Core/SDK',root/'Repositories/Core/Contract',root/'Repositories/Libraries'
     development=context.job['payload'].get('development_id');development_file=None
     if development:
         roots,development_file=sdk_projects.development(context.store,development,manifest['sdk_id'])
@@ -200,7 +204,7 @@ def module_build(context,root,owner,module,tools,output):
                      '-ContractRoot',contract,'-LibrariesRoot',libraries,'-DevelopmentProfile',development_file,'-Output',result],timeout=600)
     else:sdk_packages.resolve(context,key,selected['profile'],additional=extras if extras.exists() else None)
     module_root=owner/Path(module['manifest']).parent
-    bound=any(owner.resolve().is_relative_to((root/'Repositories'/name).resolve()) for name in ('SDK','Contract','Libraries','Recovery'))
+    bound=any(owner.resolve().is_relative_to((root/'Repositories'/name).resolve()) for name in ('Core/SDK','Core/Contract','Libraries','Recovery'))
     if (module_root/'build.zig.zon').is_file() and not bound:
         context.run(['pwsh','-NoLogo','-NoProfile','-File',sdk/'Tools/Sync-ComponentPins.ps1','-SdkRoot',sdk,'-ProjectRoot',module_root,'-Write'],timeout=120)
     # Use the SDK's explicit Rust owner entry point. In SDK 0.64.145 the generic
@@ -266,7 +270,13 @@ def build(context, name, payload):
     root = workspace(context, tools, context.job["id"])
     owner = root / "Repositories" / owner_relative(store.repository(name)["display_name"], module, name)
     context.phase("Preparing source snapshot for " + name)
-    if not owner.exists():snapshot(context,name,payload['commit'],owner)
+    repo=store.require_repository(name)
+    if core.is_core(repo):
+        part=core.TARGETS[module['id']]
+        owner=core.target_root(root,module['id'])
+        if part=='Kernel':snapshot(context,name,payload['commit'],owner,subtree=part)
+    elif not owner.exists():
+        snapshot(context,name,payload['commit'],owner)
     if payload.get('github_release') and module.get('manifest'):
         values = fields(owner / module['manifest'])
         if any(values.get(key) != [expected] for key, expected in (('NAME', module['id']), ('KIND', module['kind']), ('VERSION', module['version']))):
@@ -286,6 +296,7 @@ def build(context, name, payload):
     receipt = {"schema": 2, "status": "success", "repository": name, "commit": payload["commit"], "module": module,
                "toolset": tool_key, "tools": tool_manifest["versions"], "sources": tool_manifest["sources"],
                "plan": plan, "sdk_profile": payload["sdk_profile"], "technical": bool(payload.get("development_id")), "started": context.job.get("started"), "finished": now()}
+    if 'source_binding' in payload:receipt['source_binding']=payload['source_binding']
     receipt["source_dependencies"] = payload.get("source_dependencies", {})
     receipt["additional_libraries"] = payload.get("additional_libraries", [])
     if receipt["started"]:
