@@ -78,6 +78,7 @@ class Store:
                     name TEXT PRIMARY KEY, github_id INTEGER UNIQUE NOT NULL,
                     metadata TEXT NOT NULL, local TEXT NOT NULL DEFAULT '{}',
                     present INTEGER NOT NULL DEFAULT 1);
+                CREATE TABLE IF NOT EXISTS core_retirements(name TEXT PRIMARY KEY,directory TEXT NOT NULL,retired TEXT NOT NULL);
                 CREATE TABLE IF NOT EXISTS jobs(
                     id TEXT PRIMARY KEY, kind TEXT NOT NULL, subject TEXT NOT NULL,
                     payload TEXT NOT NULL, status TEXT NOT NULL, created TEXT NOT NULL,
@@ -118,6 +119,8 @@ class Store:
                 db.execute("INSERT INTO kv VALUES('release-types-initialized','true')")
             from .testconfigs import initialize
             initialize(db)
+            from .core import migrate as migrate_core_sources
+            migrate_core_sources(db, now())
             if migrate_tests:
                 db.execute("UPDATE release_types SET test_configuration='standard-tests' WHERE base='test'")
 
@@ -188,7 +191,7 @@ class Store:
         return value
 
     def repositories(self, connection_id=None, *, enabled_only=True):
-        clauses, args = [], []
+        clauses, args = ['r.name NOT IN (SELECT name FROM core_retirements)'], []
         if connection_id is not None:
             clauses.append("r.connection_id=?")
             args.append(identifier(connection_id))
@@ -202,7 +205,7 @@ class Store:
     def repository(self, name):
         identifier(name)
         with self.connect() as db:
-            row = db.execute("SELECT " + REPOSITORY_FIELDS + " FROM repositories r JOIN connections c ON c.id=r.connection_id WHERE r.name=?", (name,)).fetchone()
+            row = db.execute("SELECT " + REPOSITORY_FIELDS + " FROM repositories r JOIN connections c ON c.id=r.connection_id WHERE r.name=? AND r.name NOT IN (SELECT name FROM core_retirements)", (name,)).fetchone()
         if not row:
             raise ValueError("Repository not found. Its connection may have been removed.")
         return self.repository_record(row)

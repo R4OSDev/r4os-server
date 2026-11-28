@@ -5,7 +5,7 @@ from pathlib import Path
 import re
 import shutil
 
-from . import builds, catalog, releases, testconfigs, sdk_packages, toolsets
+from . import core, builds, catalog, releases, testconfigs, sdk_packages, toolsets
 from .store import identifier, now, under
 from .toolsets import active, clone_snapshot, digest, download, write_json
 
@@ -28,6 +28,9 @@ def enqueue(store, key, value):
     tools_root, tools = active(store)
     if any(m.get("sdk_profile",{}).get("sdk_id")!=tools["sdk_id"] for m in view["components"]):
         raise ValueError("Refresh selected repositories with the active SDK before building an image.")
+    fresh = value.get('fresh_build', False)
+    if not isinstance(fresh, bool):raise ValueError('fresh_build must be a boolean.')
+    package = sdk_packages.get(store, tools['sdk_id'])
     sources = {}
     for name, member in release["members"].items():
         if not member.get("selected"):
@@ -35,14 +38,15 @@ def enqueue(store, key, value):
         repo = store.require_repository(name)
         if not repo["local"].get("commit"):
             raise ValueError(name + ": source revision is missing.")
-        bound_role={'r4os-sdk':'sdk','r4os-contract':'contract','r4os-libraries':'libraries'}.get(repo['display_name'])
-        if bound_role:
-            package=sdk_packages.get(store,tools['sdk_id'])
-            bound=package['manifest']['sdk_source'] if bound_role=='sdk' else package['manifest']['sources'][bound_role]
-            sources[name]=bound['commit']
-        else:sources[name]=repo['local']['commit']
+        if repo['display_name']=='r4os-libraries':
+            sources[name]=package['manifest']['sources']['libraries']['commit']
+        else:
+            sources[name]=repo['local']['commit']
+        if core.is_core(repo):
+            for module in view['components']:
+                if module['repository']==name:module['source_binding']=core.binding(module,sources[name],package)
     payload = {"release": release, "version": version, "sources": sources,
-               "components": view["components"], "toolset": tools["id"], "source_dependencies": view["build_dependencies"],
+               "components": view["components"], "fresh_build": fresh, "toolset": tools["id"], "source_dependencies": view["build_dependencies"],
                "test_configuration": view["test_configuration"], "main_sources": view["main_sources"],
                "sdk_id":tools["sdk_id"], "sdk_profile":sdk_packages.provenance(sdk_packages.get(store,tools["sdk_id"]))}
     with store.connect() as db:
@@ -139,6 +143,7 @@ def reusable(context, name, module, commit, toolset, dependencies):
         payload = job["payload"]
         if job["kind"] != "build" or job["status"] != "completed" or payload.get("commit") != commit or payload.get("toolset") != toolset or payload.get("target") != module["id"]:
             continue
+        if payload.get("source_binding") != module.get("source_binding"):continue
         source_ids = module.get("source_ids", {})
         expected_dependencies = {source_ids.get(key, key): dependencies.get(source_ids.get(key, key)) for key in module.get("source_repositories", [])}
         if not payload.get("sdk_profile") or payload["sdk_profile"] != module.get("sdk_profile") or payload.get("development_id"):
@@ -181,7 +186,7 @@ def prepared_component(context, payload, name, module):
             continue
         workspace = context.store.root / "BuildTools/Workspaces" / previous["id"]
         if module["id"] == "kernel":
-            matches = [workspace / "Repositories/Kernel/zig-out/bin/r4os.elf"]
+            matches = [workspace / "Repositories/Core/Kernel/zig-out/bin/r4os.elf"]
         else:
             matches = list((workspace / "Output/Modules" / name / module["id"]).rglob(expected))
         matches = [path for path in matches if path.is_file() and not path.is_symlink()]
@@ -229,20 +234,25 @@ def build(context, payload):
         except ValueError:
             continue
         owner = root / "Repositories" / relative
-        if repo['display_name'] in ('r4os-sdk','r4os-contract','r4os-libraries','r4os-recovery'):
+        if core.is_core(repo):
+            kernel=core.target_root(root, 'kernel')
+            builds.snapshot(context,name,commit,kernel,subtree='Kernel')
+            builds.configure_owner(root,kernel,tools,output)
+            owners[name]=kernel
+            continue
+        if repo['display_name'] in ('r4os-libraries','r4os-recovery'):
             owners[name]=owner
             if repo['connection_id']=='main':owners[repo['display_name']]=owner
             continue
         if owner.is_symlink():
             owner.unlink()
         clone_snapshot(context, catalog.repository_path(store, repo), owner, commit)
-        if name not in ("r4os-sdk", "r4os-contract"):
-            builds.configure_owner(root, owner, tools, output)
+        builds.configure_owner(root, owner, tools, output)
         owners[name] = owner
         if repo["connection_id"] == "main":
             owners[repo["display_name"]] = owner
     distribution = owners.get("r4os-distribution")
-    kernel = owners.get("r4os-kernel")
+    kernel = owners.get(payload["main_sources"].get("r4os-core"))
     if not distribution or not kernel:
         raise ValueError("Kernel and Distribution must be selected as foundations.")
     boot, boot_record = boot_tools(context, tools)
@@ -260,6 +270,10 @@ def build(context, payload):
            and "r4os-library-helpers" in (owners[module["repository"]] / "Cargo.toml").read_text()
            for module in payload["components"]):
         builds.prepare_library_bindings(context, root, tools)
+    for module in payload['components']:
+        location = owners[module['repository']] / Path(module.get('manifest','')).parent
+        core.require_current_sources(location)
+    core.require_current_sources(distribution)
     artifacts, component_receipts = {}, []
     for index, module in enumerate(payload["components"], 1):
         context.check()
@@ -269,8 +283,10 @@ def build(context, payload):
             raise ValueError("Source snapshot for module is missing: " + name)
         context.phase(f"Component {index}/{len(payload['components'])}: {module['id']}")
         module_output = output / "Modules" / name / module["id"]
-        reused = reusable(context, name, module, payload["sources"][name], payload["toolset"], payload.get("source_dependencies", {}))
-        reused = reused or prepared_component(context, payload, name, module)
+        reused = None
+        if not payload.get("fresh_build"):
+            reused = reusable(context, name, module, payload["sources"][name], payload["toolset"], payload.get("source_dependencies", {}))
+            reused = reused or prepared_component(context, payload, name, module)
         if reused:
             module_output.mkdir(parents=True)
             local_path = module_output / reused.name
@@ -288,15 +304,14 @@ def build(context, payload):
             mirror = root / "Repositories/Libraries/R4VIDEO/zig-out/R4VIDEO.R4L"
             mirror.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(paths[0], mirror)
-        component_receipts.append({"repository": name, "module": module["id"], "commit": payload["sources"][name],
+        component_receipts.append({"source_binding": module.get("source_binding"), "repository": name, "module": module["id"], "commit": payload["sources"][name],
                                    "files": [{"name": path.name, "sha256": digest(path)} for path in paths], "plan": plan})
     context.phase("Building Distribution host tools and resources")
     zig = tools / "Install/Toolchains/Zig/zig"
     dist_prefix = output / "Distribution/HostTools"
-    context.run(['pwsh','-NoLogo','-NoProfile','-File',root/'Repositories/SDK/Tools/Sync-ComponentPins.ps1',
-                 '-SdkRoot',root/'Repositories/SDK','-ProjectRoot',distribution,'-IncludeLibraries','-Write'],timeout=120)
-    context.run(['pwsh','-NoLogo','-NoProfile','-File',root/'Repositories/SDK/Tools/BuildOwner.ps1',
-                 '-OwnerRoot',distribution,'-BuildArguments',"--prefix="+str(dist_prefix)],timeout=3600)
+    context.run(['pwsh','-NoLogo','-NoProfile','-File',root/'Repositories/Core/SDK/Tools/Sync-ComponentPins.ps1',
+                 '-SdkRoot',root/'Repositories/Core/SDK','-ProjectRoot',distribution,'-IncludeLibraries','-Write'],timeout=120)
+    context.run(['pwsh','-NoLogo','-NoProfile','-File',distribution/'Build.ps1','tools'],cwd=distribution,timeout=3600)
     catalog_exe, adapter = selection_catalog(context, tools, root, payload["components"])
     map_path = root / "ServerInputs/WorkspaceModules.map"
     map_path.parent.mkdir()
@@ -319,6 +334,9 @@ def build(context, payload):
                                         system_libraries=package['manifest']['system_libraries'])}
     if "test_configuration" in payload:
         source_record["test_configuration"] = payload["test_configuration"]
+    source_record['core_components']={target:core.binding({'id':target}, payload['sources'][payload['main_sources']['r4os-core']],package) for target in core.TARGETS}
+    source_record['fresh_build']=payload.get('fresh_build',False)
+    source_record['excluded_remote_sources']=['R4OSDev/'+name for name in sorted(core.RETIRED)]
     source_record["source_dependencies"] = payload.get("source_dependencies", {})
     generated = root / "Generated/library-bindings.json"
     if generated.is_file():

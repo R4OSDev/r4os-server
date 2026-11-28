@@ -222,18 +222,18 @@ class WorkspaceTests(unittest.TestCase):
             connections.request_delete(self.store, "main", True)
 
     def test_main_account_change_keeps_existing_references_and_blocks_name_rebinding(self):
-        self.connection_catalog("R4OSDev", "main", [("r4os-sdk", 1)])
-        release = releases.save_type(self.store, {"name": "Pinned", "selected": ["r4os-sdk"]})
+        self.connection_catalog("R4OSDev", "main", [("r4os-core", 1)])
+        release = releases.save_type(self.store, {"name": "Pinned", "selected": ["r4os-core"]})
         with self.store.connect() as db:
             db.execute("UPDATE jobs SET status='completed'")
         main = connections.get(self.store, "main")
         connections.save(self.store, {"url": "https://github.com/NewOrg", "revision": main["revision"]}, "main")
-        self.connection_catalog("NewOrg", "main", [("r4os-sdk", 2)])
-        source = self.store.source_repository("r4os-sdk")
-        self.assertNotEqual(source["name"], "r4os-sdk")
-        self.assertTrue(releases.get_type(self.store, release["id"])["members"]["r4os-sdk"]["selected"])
+        self.connection_catalog("NewOrg", "main", [("r4os-core", 2)])
+        source = self.store.source_repository("r4os-core")
+        self.assertNotEqual(source["name"], "r4os-core")
+        self.assertTrue(releases.get_type(self.store, release["id"])["members"]["r4os-core"]["selected"])
         with self.assertRaises(ValueError):
-            self.store.require_repository("r4os-sdk")
+            self.store.require_repository("r4os-core")
 
     def test_real_git_download_fast_forward_and_local_changes(self):
         source = self.root / "upstream"

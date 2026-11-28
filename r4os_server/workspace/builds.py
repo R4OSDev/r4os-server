@@ -17,7 +17,7 @@ from .toolsets import active, clone_snapshot, digest, write_json
 
 ROLES = {"r4os-app-":"Apps","r4os-games-":"Apps","r4os-service-":"Services","r4os-diagnostic-":"Diagnostics",
          "r4os-driver-":"Drivers","r4os-protocol-":"Protocols","r4os-subsystem-":"Subsystems"}
-CENTRAL = {"r4os-core":"Core","r4os-kernel":"Kernel","r4os-sdk":"SDK","r4os-contract":"Contract","r4os-libraries":"Libraries",
+CENTRAL = {"r4os-core":"Core","r4os-libraries":"Libraries",
            "r4os-distribution":"Distribution","r4os-recovery":"Recovery"}
 
 
@@ -48,10 +48,10 @@ def inputs(store,value):
         raise ValueError('Refresh the repository to obtain its SDK-owned profile selection.')
     if declared.get('profile') not in package['manifest']['profiles']:raise ValueError('Unknown SDK profile.')
     module['sdk_profile']=declared;module['source_ids']={};sources={}
-    bound={'r4os-sdk':package['manifest']['sdk_source'],**{'r4os-'+key:package['manifest']['sources'][key] for key in ('contract','libraries')}}
+    bound={'r4os-libraries':package['manifest']['sources']['libraries']}
     if repo['display_name'] in bound and local['commit']!=bound[repo['display_name']]['commit']:
         raise ValueError('Update this source repository to the exact commit selected by the SDK before building it.')
-    system={'r4os-sdk','r4os-contract','r4os-libraries'}
+    system={'r4os-core','r4os-libraries'}
     for name in module.get('source_repositories',[]):
         if name in system:continue
         source=store.source_repository(name,repo['connection_id'])
@@ -162,6 +162,14 @@ def prepare_source_dependencies(context,root,owner,module,tools,sources):
         destination=root/'Repositories'/owner_relative(name)
         if not destination.exists():
             clone_snapshot(context,catalog.repository_path(context.store,context.store.require_repository(source_id)),destination,sources[source_id])
+    if module.get('manifest'):
+        from .profiles import peer_paths
+        repositories = root / 'Repositories'
+        for slug, relative in peer_paths(module, owner.relative_to(repositories)):
+            actual = repositories / owner_relative(slug)
+            alias = repositories / relative
+            if actual.is_dir() and alias != actual and not alias.exists():
+                alias.symlink_to(actual, target_is_directory=True)
     extras=[]
     for extra in context.job['payload'].get('additional_libraries',[]):
         destination=root/'Additional'/extra['id'];destination.parent.mkdir(exist_ok=True)

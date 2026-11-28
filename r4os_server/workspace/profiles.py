@@ -2,6 +2,8 @@
 import json
 from pathlib import Path
 import re
+import tempfile
+from contextlib import contextmanager
 import subprocess
 import tomllib
 
@@ -87,6 +89,55 @@ def plan_profile(package, module, plan):
     return profile
 
 
+def peer_paths(module, owner_relative):
+    """Resolve role and spelling from paths in the module's own manifest."""
+    from .builds import ROLES
+    from os.path import normpath
+    prefixes = {role: prefix for prefix, role in ROLES.items() if prefix != 'r4os-games-'}
+    folder = owner_relative / Path(module['manifest']).parent
+    paths = [item.split(':', 1)[1] for item in module.get('zig_modules', [])]
+    paths.extend(module.get('includes', []))
+    paths.extend(module.get('sources', []))
+    for item in paths:
+        path = Path(normpath(folder / item))
+        if len(path.parts) >= 3 and path.parts[0] in prefixes:
+            slug = prefixes[path.parts[0]] + path.parts[1].lower()
+            yield slug, Path(*path.parts[:2])
+
+
+@contextmanager
+def manifest_view(context, root, module, repo, tools):
+    from . import builds, catalog, toolsets
+    if not repo or not module.get('manifest'):
+        yield Path(root)
+        return
+    raw = Path(module['manifest']).parent
+    refs = [line.split(':', 1)[1] for line in module.get('zig_modules', [])] + module.get('includes', [])
+    if all((root / raw / item).exists() for item in refs):
+        yield root
+        return
+    location = builds.owner_relative(repo['display_name'], module, repo['name'] if repo['connection_id'] != 'main' else None)
+    with tempfile.TemporaryDirectory() as temporary:
+        base = Path(temporary)
+        owner = base / location
+        owner.mkdir(parents=True)
+        for item in Path(root).iterdir():
+            if item.name != '.git':
+                (owner / item.name).symlink_to(item, target_is_directory=item.is_dir())
+        roots = toolsets.package_paths(context.store, tools)
+        links = {Path('Core/SDK'):roots['SDK'], Path('Core/Contract'):roots['Contract'], Path('Libraries'):roots['Libraries']}
+        for slug, relative in peer_paths(module, location):
+            if relative != location and slug != repo['display_name']:
+                other = context.store.source_repository(slug, repo['connection_id'])
+                links[relative] = catalog.repository_path(context.store, other)
+        for relative, target in links.items():
+            destination = base / relative
+            if not destination.exists() and not destination.is_symlink():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                destination.symlink_to(target, target_is_directory=True)
+        yield owner
+
+
 def validate(context, root, discovered):
     from . import toolsets, sdk_packages
     try:
@@ -104,7 +155,8 @@ def validate(context, root, discovered):
     for module in discovered['modules']:
         try:
             if module.get('manifest'):
-                text, _ = context.run([catalog, 'plan', '--manifest', Path(root)/module['manifest']], quiet=True, timeout=30)
+                with manifest_view(context, Path(root), module, repo, tools) as owner:
+                    text, _ = context.run([catalog, 'plan', '--manifest', owner/module['manifest']], quiet=True, timeout=30)
                 plan = json.loads(text)['plan']
                 for key in ('kind','name','language'):
                     if module[key] != plan[key]: raise ValueError('Manifest differs from the SDK plan: '+key)
@@ -161,10 +213,7 @@ def scan(root, name, *, archive=False, core_repository=False):
         except (OSError, ValueError) as error:
             errors.append(str(error))
     special = {
-        "r4os-kernel": [("kernel", "Production kernel", "ELF", "Rust")],
         "r4os-recovery": [("recovery", "Recovery kernel", "ELF", "Zig")],
-        "r4os-contract": [("contract-tools", "Contract tools", "HostTools", "Zig")],
-        "r4os-sdk": [("sdk-tools", "SDK tools", "HostTools", "Zig")],
         "r4os-distribution": [("distribution-tools", "Image tools", "HostTools", "Zig")],
     }
     if core_repository:
@@ -208,7 +257,13 @@ def scan(root, name, *, archive=False, core_repository=False):
         required = {roles[role] + owner.lower() for role, owner in re.findall(r'(?:\.\./)+(Apps|Services|Diagnostics|Drivers|Protocols|Subsystems)/([A-Za-z0-9_-]+)/', "\n".join(texts))}
         zone = folder / "build.zig.zon"
         if zone.is_file():
-            required |= {repo for repo in re.findall(r'https://github.com/R4OSDev/([A-Za-z0-9_.-]+)/archive/', zone.read_text()) if repo not in {"r4os-sdk", "r4os-contract", "r4os-libraries"}}
+            required |= {repo for repo in re.findall(r'https://github.com/R4OSDev/([A-Za-z0-9_.-]+)/archive/', zone.read_text()) if repo not in {"r4os-core", "r4os-libraries"}}
+        from .builds import owner_relative
+        try:
+            relative = owner_relative(name, module)
+        except ValueError:
+            relative = Path('Projects') / name
+        required.update(slug for slug, _ in peer_paths(module, relative))
         module["source_repositories"] = sorted(required - {name})
         for repo in module["source_repositories"]:
             item = {"repository": repo, "purpose": "Source import", "source": module["manifest"]}

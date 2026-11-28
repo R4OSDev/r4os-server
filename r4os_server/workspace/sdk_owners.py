@@ -39,6 +39,9 @@ def execute(context,root,owner,module,tools,output):
         record=sdk_packages.strict_json(proof.read_bytes())
         if record.get('hashes')!=selected['profile_sources'] or record.get('profile')!=profile:raise ValueError('Recovery SDK profile receipt differs.')
         shutil.copy2(proof,output/'sdk-owner-profile.json')
+    elif module['id']=='distribution-tools':
+        context.run(['pwsh','-NoLogo','-NoProfile','-File',owner/'Build.ps1','tools'],cwd=owner,timeout=3600)
+        paths=[path for path in (output/'Distribution/HostTools/bin').glob('*') if path.is_file()]
     elif module['id'].startswith('native-'):
         unit=module['id'].removeprefix('native-').upper()
         if unit not in {item['name'] for item in package['manifest']['system_libraries'].values()}:
@@ -54,7 +57,7 @@ def execute(context,root,owner,module,tools,output):
         # Host tools are built from a byte-identical SDK source copy through its
         # owner wrapper. No independently patched SDK catalogs are generated.
         selectors={'sdk-tools':['-Dpackager-only=true','-Dcatalog-only=true','-Dr4l-contract-generator-only=true'],
-                   'contract-tools':['-Dgenerator-only=true'], 'distribution-tools':['-Dhost-tools-only=true']}
+                   'contract-tools':['-Dgenerator-only=true']}
         if module['id'] not in selectors:raise ValueError('The SDK has no supported owner build adapter for this target.')
         build_owner=sdk if module['id']=='sdk-tools' else owner
         for option in selectors[module['id']]:

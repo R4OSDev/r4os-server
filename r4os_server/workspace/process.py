@@ -101,6 +101,15 @@ class Context:
                        "XDG_CACHE_HOME": str(self.store.root / "BuildTools/Cache/Host"),
                        "DOTNET_CLI_HOME": str(self.store.root / "home")}
         runtime_env.update(env or {})
+        if self.job['kind']=='release':
+            from .core import RETIRED
+            blocked = [('url.file:///dev/null/unavailable.insteadOf', prefix + name)
+                       for name in RETIRED for prefix in ('https://github.com/R4OSDev/', 'git@github.com:R4OSDev/',
+                                                         'https://codeload.github.com/R4OSDev/')]
+            runtime_env['GIT_CONFIG_COUNT'] = str(len(blocked))
+            for index, (key, value) in enumerate(blocked):
+                runtime_env['GIT_CONFIG_KEY_'+str(index)] = key
+                runtime_env['GIT_CONFIG_VALUE_'+str(index)] = value
         process = subprocess.Popen(args, cwd=cwd, env=clean_env(runtime_env), stdout=subprocess.PIPE,
                                    stderr=subprocess.STDOUT, start_new_session=True)
         output, size = [], 0

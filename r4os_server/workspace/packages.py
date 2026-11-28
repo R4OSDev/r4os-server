@@ -124,9 +124,9 @@ def discover(store, repo, context=None):
             file=under(root,relative)
             text=file.read_text(encoding='utf-8-sig')
             if re.search(r'^KIND=(?:R4X|R4L)\s*$',text,re.M):result.append(parse(text,relative))
-        if is_core(repo) or repo['display_name']=='r4os-kernel':
+        if is_core(repo):
             module={'id':'kernel','name':'Production kernel','kind':'ELF','language':'Rust'}
-            if is_core(repo):module['source_subdir']='Kernel'
+            module['source_subdir']='Kernel'
             result.append(build_targets.versioned(module,lambda name:(root/name).read_text() if (root/name).is_file() else None))
     elif context:
         from . import artifact_source,connections

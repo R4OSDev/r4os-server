@@ -94,6 +94,9 @@ def refresh(context, connection_id="main", *, inspect_local=True):
             if bool(item.get("private")) != private or item.get("owner", {}).get("login", "").lower() != owner.lower():
                 continue
             name = identifier(item["name"])
+            from .core import RETIRED
+            if owner.casefold()=='r4osdev' and name in RETIRED:
+                continue
             readable, access_error = True, ""
             if private:
                 try:

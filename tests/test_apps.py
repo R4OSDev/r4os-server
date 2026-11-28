@@ -71,7 +71,7 @@ class AppGitHub:
         if path.startswith('/git/trees/'):
             docs=self.source_documents
             if docs is None:
-                docs={'Cargo.toml':'[package]\nname="kernel"\nversion="'+self.release['tag_name'][1:]+'"\n'} if self.format=='ELF' else {'module.R4MF':MANIFEST.replace('MINESWEEPER_665F9DD0',self.target).replace('KIND=R4X','KIND='+self.format).replace('VERSION=0.1.0','VERSION='+self.release['tag_name'][1:])+'IMAGE_SCOPE=none\n'+('TARGET=/R4OS/LIBS/'+self.target+'.R4L\nEXPORT=Query:fixture_query:1\n' if self.format=='R4L' else 'IMPORT=R4IMG:Query:1\n')}
+                docs={'Kernel/VERSION.R4S':'KERNEL_VERSION='+self.release['tag_name'][1:], 'Contract/build.zig.zon':'.{ .version = "0.1.0" }','SDK/build.zig.zon':'.{ .version = "0.1.0" }','Kernel/Cargo.toml':'[package]\nname="kernel"\nversion="'+self.release['tag_name'][1:]+'"\n'} if self.format=='ELF' else {'module.R4MF':MANIFEST.replace('MINESWEEPER_665F9DD0',self.target).replace('KIND=R4X','KIND='+self.format).replace('VERSION=0.1.0','VERSION='+self.release['tag_name'][1:])+'IMAGE_SCOPE=none\n'+('TARGET=/R4OS/LIBS/'+self.target+'.R4L\nEXPORT=Query:fixture_query:1\n' if self.format=='R4L' else 'IMPORT=R4IMG:Query:1\n')}
             self.documents=list(docs.items())
             return {'truncated':False,'tree':[{'path':name,'type':'blob','mode':'100644','sha':'fixture-'+str(index)} for index,(name,_) in enumerate(self.documents)]}
         if path.startswith('/git/blobs/fixture-'):
@@ -522,7 +522,7 @@ class AppTests(unittest.TestCase):
         self.assertEqual(apps.get(self.store, 'minesweeper')['category'], 'App')
 
     def test_library_and_kernel_use_release_types_and_explicit_runtime_roles(self):
-        for number,kind,target,slug in [(2,'R4L','R4IMG','r4os-libraries'),(3,'ELF','kernel','r4os-kernel')]:
+        for number,kind,target,slug in [(2,'R4L','R4IMG','r4os-libraries'),(3,'ELF','kernel','r4os-core')]:
             name='typed-'+str(number);repo=self.seed(name,number)
             root=layout.repository_path(self.store,repo);(root/'module.R4MF').unlink()
             with self.store.connect() as db:
@@ -530,7 +530,9 @@ class AppTests(unittest.TestCase):
                 db.execute('UPDATE repositories SET metadata=? WHERE name=?',(json.dumps(data),name))
             if kind=='R4L':
                 folder=root/target;folder.mkdir();(folder/'module.R4MF').write_text(MANIFEST.replace(AppGitHub.target,target).replace('KIND=R4X','KIND=R4L')+'TARGET=/R4OS/LIBS/'+target+'.R4L\nIMAGE_SCOPE=none\n')
-            else:(root/'Cargo.toml').write_text('[package]\nname="kernel"\nversion="0.1.0"\n')
+            else:
+                (root/'Kernel').mkdir()
+                (root/'Kernel/VERSION.R4S').write_text('KERNEL_VERSION=0.1.0\n')
             apps.publish(self.store,name,{'published':True})
             with self.store.connect() as db:item=db.execute('SELECT repository_name FROM software_packages WHERE source_repository=?',(name,)).fetchone()[0]
             fake=AppGitHub(number,target,kind)

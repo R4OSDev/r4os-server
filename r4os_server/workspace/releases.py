@@ -7,13 +7,15 @@ import uuid
 from .store import Conflict, now, identifier
 
 
-CORE = {"r4os-kernel", "r4os-sdk", "r4os-contract", "r4os-distribution"}
+CORE = {"r4os-core", "r4os-distribution"}
 
 
 def ensure_core_defaults(store):
     """Seed technical foundations once; explicit operator choices always win."""
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
+        from .core import migrate
+        migrate(db, now())
         known = {json.loads(row["metadata"]).get("display_name", row["name"]): row["name"] for row in db.execute("SELECT name,metadata FROM repositories WHERE connection_id='main' AND present=1")}
         for role in sorted(CORE & known.keys()):
             name = known[role]
@@ -162,7 +164,7 @@ def import_defaults(store, name, local, source=None):
         previous = db.execute("SELECT commit_id FROM imports WHERE name=?", (name,)).fetchone()
         canonical = all(module.get("validated") or "manifest" not in module for module in local["modules"])
         marker = "canonical-import:" + name
-        repair = bool(previous and previous[0] == local["commit"] and canonical and not db.execute("SELECT 1 FROM kv WHERE key=?", (marker,)).fetchone())
+        repair = bool(previous and canonical and (previous[0] != local["commit"] or not db.execute("SELECT 1 FROM kv WHERE key=?", (marker,)).fetchone()))
         if previous and not repair:
             return
         for release in db.execute("SELECT * FROM release_types WHERE id IN ('slim','full','test')").fetchall():
@@ -174,14 +176,15 @@ def import_defaults(store, name, local, source=None):
             if release["id"] == "test" and release["test_configuration"]:
                 extras = store.setting("test_default_targets", {}).get("targets", [])
                 modules = sorted(set(modules) | {item["id"] for item in local["modules"] if item.get("target") in extras})
-            if role == "r4os-kernel":
-                modules = ["kernel"]
+            if role == "r4os-core":
+                modules = ["kernel", "contract-tools", "sdk-tools"]
             members[name] = {"selected": bool(modules), "targets": modules, "origin": "manifest", "commit": local["commit"]}
             db.execute("UPDATE release_types SET members=?,revision=revision+1,updated=? WHERE id=?",
                        (json.dumps(members), now(), release["id"]))
         if not previous:
             db.execute("INSERT INTO imports VALUES(?,?)", (name, local["commit"]))
         if canonical:
+            db.execute("UPDATE imports SET commit_id=? WHERE name=?", (local["commit"], name))
             db.execute("INSERT OR IGNORE INTO kv VALUES(?,?)", (marker, 'true'))
 
 
@@ -222,7 +225,7 @@ def preview(store, key):
             from . import sdk_packages, profiles, toolsets
             package=sdk_packages.get(store,tools['sdk_id'])
             paths=toolsets.package_paths(store,tools)
-            for role, key in (('SDK','sdk'),('Contract','contract'),('Libraries','libraries')):
+            for role, key in (('Libraries','libraries'),):
                 repo=main.get('r4os-'+key)
                 if not repo:continue
                 source=package['manifest']['sdk_source'] if key=='sdk' else package['manifest']['sources'][key]
@@ -258,7 +261,7 @@ def preview(store, key):
             component = dict(module, repository=name, commit=repo["local"]["commit"], source_ids={})
             components.append(component)
             for dependency in module.get("source_repositories", []):
-                if dependency in ("r4os-sdk","r4os-contract","r4os-libraries"):continue
+                if dependency in ("r4os-core","r4os-libraries"):continue
                 try:
                     source = store.source_repository(dependency, repo["connection_id"])
                 except ValueError:
@@ -268,7 +271,7 @@ def preview(store, key):
                 else:
                     dependencies[source["name"]] = source["local"]["commit"]
                     component["source_ids"][dependency] = source["name"]
-    if not any(main.get("r4os-kernel", {}).get("name") == item["repository"] for item in components):
+    if not any(main.get("r4os-core", {}).get("name") == item["repository"] and item['id']=='kernel' for item in components):
         issues.append("The production kernel must be selected.")
     required_boot = {"HIDREPORT", "USBHID", "USBBOT", "USBSCSI", "XHCI", "USBMSC", "AHCI", "NVME", "ATAPIO"}
     missing = required_boot - {item["id"] for item in components}
