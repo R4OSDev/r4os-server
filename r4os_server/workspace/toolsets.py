@@ -13,6 +13,10 @@ import uuid
 from . import catalog, sdk_packages
 from .store import identifier, now, under
 
+INSTALL_LOCATIONS = {'zig': 'Toolchains/Zig', 'rust': 'Toolchains/Rust',
+                     'limine': 'Boot/Limine', 'qemu': 'Emulation/QEMU'}
+
+
 def digest(path):
     with Path(path).open("rb") as source:
         return hashlib.file_digest(source, "sha256").hexdigest()
@@ -197,14 +201,13 @@ def activate(context, path, manifest, **details):
 
 def reuse_tools(context, package, install_root, names):
     """Reuse only tools that the unchanged SDK owner accepts; leave active roots intact."""
-    locations = {'zig':'Toolchains/Zig','rust':'Toolchains/Rust','limine':'Boot/Limine','qemu':'Emulation/QEMU'}
     candidates = sorted((context.store.root/'BuildTools/Toolsets').glob('*/toolset.json'), key=lambda p:p.stat().st_mtime, reverse=True)
     for name in names:
-        target = install_root/locations[name]
+        target = install_root/INSTALL_LOCATIONS[name]
         for file in candidates:
             try:
                 old = sdk_packages.strict_json(file.read_bytes())
-                source = file.parent/'Install'/locations[name]
+                source = file.parent/'Install'/INSTALL_LOCATIONS[name]
                 if old.get('schema') != 2 or old.get('sdk_id') != package['id'] or not source.is_dir():
                     continue
                 context.phase('Checking reusable SDK tool: '+name)

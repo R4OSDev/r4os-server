@@ -138,8 +138,19 @@ def workspace(context,tools,key):
     (root/'Repositories/Recovery').symlink_to(paths['Recovery'],target_is_directory=True)
     (root/'Repositories/Tools').symlink_to(paths['HostTools'],target_is_directory=True)
     (root/'Install').symlink_to(tools/'Install',target_is_directory=True)
-    # Current owner Settings use this name only for the SDK-selected install location.
-    (root/'DevKit').symlink_to(tools/'Install',target_is_directory=True)
+    # Native owners patch and compile sources under DevKit/Toolchains. Give
+    # each build real writable ancestors and share only the installed tools.
+    devkit = root / 'DevKit'
+    devkit.mkdir()
+    for relative in toolsets.INSTALL_LOCATIONS.values():
+        source = tools / 'Install' / relative
+        if source.is_dir():
+            target = devkit / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.symlink_to(source, target_is_directory=True)
+    marker = tools / 'Install/.SDK-Tools.json'
+    if marker.is_file():
+        (devkit / marker.name).symlink_to(marker)
     return root
 
 
@@ -150,7 +161,7 @@ def configure_owner(root,owner,tools,output):
             'SDK_ROOT':str(root/'Repositories/Core/SDK'),'CONTRACT_ROOT':str(root/'Repositories/Core/Contract'),
             'LIBRARIES_ROOT':str(root/'Repositories/Libraries'),'KERNEL_ROOT':str(root/'Repositories/Core/Kernel'),
             'DISTRIBUTION_ROOT':str(root/'Repositories/Distribution'),'INSTALL_ROOT':str(tools/'Install'),
-            'DEVKIT_ROOT':str(tools/'Install'),'ARTIFACTS_ROOT':str(output),'ZIG_ROOT':str(tools/'Install/Toolchains/Zig'),
+            'DEVKIT_ROOT':str(root/'DevKit'),'ARTIFACTS_ROOT':str(output),'ZIG_ROOT':str(tools/'Install/Toolchains/Zig'),
             'RUST_TOOLS_ROOT':str(root/'Repositories/Tools'),
             'APPS_ROOT':'Apps','SERVICES_ROOT':'Services','DIAGNOSTICS_ROOT':'Diagnostics','DRIVERS_ROOT':'Drivers',
             'PROTOCOLS_ROOT':'Protocols','SUBSYSTEMS_ROOT':'Subsystems','LIMINE_ROOT':str(tools/'Install/Boot/Limine'),
