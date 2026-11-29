@@ -106,8 +106,10 @@ class Context:
             blocked = [('url.file:///dev/null/unavailable.insteadOf', prefix + name)
                        for name in RETIRED for prefix in ('https://github.com/R4OSDev/', 'git@github.com:R4OSDev/',
                                                          'https://codeload.github.com/R4OSDev/')]
-            runtime_env['GIT_CONFIG_COUNT'] = str(len(blocked))
-            for index, (key, value) in enumerate(blocked):
+            # Keep clean_env's credential helper and hook restrictions in every child.
+            offset = int(runtime_env.get('GIT_CONFIG_COUNT', clean_env()['GIT_CONFIG_COUNT']))
+            runtime_env['GIT_CONFIG_COUNT'] = str(offset + len(blocked))
+            for index, (key, value) in enumerate(blocked, offset):
                 runtime_env['GIT_CONFIG_KEY_'+str(index)] = key
                 runtime_env['GIT_CONFIG_VALUE_'+str(index)] = value
         process = subprocess.Popen(args, cwd=cwd, env=clean_env(runtime_env), stdout=subprocess.PIPE,

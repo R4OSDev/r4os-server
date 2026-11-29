@@ -214,9 +214,7 @@ def build(context, payload):
         raise ValueError("At least 55 GiB of free space is required for the image, package and intermediate copies.")
     context.phase("Preparing release configuration and source snapshots")
     root = builds.workspace(context, tools, context.job["id"])
-    output = root / "Output"
-    output.mkdir()
-    (root / "Artifacts").symlink_to(output, target_is_directory=True)
+    output = root / "Artifacts"
     project_key=payload['main_sources'].get('r4os-project')
     project_commit=payload['source_dependencies'].get(project_key)
     if not project_key or not project_commit:raise ValueError('A clean pinned Project owner is required for image composition.')

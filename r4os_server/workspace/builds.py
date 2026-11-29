@@ -128,6 +128,8 @@ def workspace(context,tools,key):
     root=context.store.root/'BuildTools/Workspaces'/identifier(key)
     if root.exists():raise ValueError('A build working directory with this ID already exists.')
     (root/'Repositories').mkdir(parents=True)
+    (root/'Artifacts').mkdir()
+    (root/'Output').symlink_to(root/'Artifacts', target_is_directory=True)
     manifest=sdk_packages.strict_json((tools/'toolset.json').read_bytes())
     paths=toolsets.package_paths(context.store,manifest)
     copy_sources(paths['SDK'],root/'Repositories/Core/SDK')
@@ -312,7 +314,7 @@ def build(context, name, payload):
         values = fields(owner / module['manifest'])
         if any(values.get(key) != [expected] for key, expected in (('NAME', module['id']), ('KIND', module['kind']), ('VERSION', module['version']))):
             raise ValueError('The source snapshot differs from the queued release manifest.')
-    output = root / "Output"
+    output = root / "Artifacts"
     configure_owner(root, owner, tools, output)
     prepare_source_dependencies(context, root, owner, module, tools, payload.get("source_dependencies", {}))
     context.phase(module["name"] + " build (" + module["language"] + ")")
