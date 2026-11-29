@@ -37,6 +37,25 @@ class WorkspaceTests(unittest.TestCase):
         self.store.change_job(job["id"], status="running")
         return Context(self.store, self.store.job(job["id"]))
 
+    def test_cross_mount_image_move_preserves_bytes_and_sparse_extents(self):
+        import errno
+        import shutil
+        from r4os_server.workspace.release_build import copy_sparse_image
+
+        source, target = self.root / "build.img", self.root / "release.img"
+        with source.open("wb") as image:
+            image.write(b"boot")
+            image.seek(4 * 1024**2)
+            image.write(b"last sector")
+        original = source.stat()
+        expected = hashlib.sha256(source.read_bytes()).digest()
+        with patch("shutil.os.rename", side_effect=OSError(errno.EXDEV, "different mount")):
+            shutil.move(source, target, copy_function=copy_sparse_image)
+        self.assertFalse(source.exists())
+        self.assertEqual(hashlib.sha256(target.read_bytes()).digest(), expected)
+        if original.st_blocks * 512 < original.st_size // 2:
+            self.assertLess(target.stat().st_blocks * 512, original.st_size // 2)
+
     def test_views_connection_saves_and_worker_start_do_not_refresh_github(self):
         from r4os_server.workspace import api,sdk_api
         self.seed('example')

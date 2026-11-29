@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import subprocess
 
 from . import core, builds, catalog, releases, testconfigs, sdk_packages, toolsets
 from .store import identifier, now, under
@@ -198,6 +199,14 @@ def prepared_component(context, payload, name, module):
     return None
 
 
+def copy_sparse_image(source, destination):
+    # These directories can be separate mounts. Preserve empty image extents
+    # when shutil.move needs to copy the disk instead of renaming it.
+    subprocess.run(["cp", "--sparse=always", "--reflink=never", "--", source, destination], check=True)
+    shutil.copystat(source, destination)
+    return destination
+
+
 def build(context, payload):
     store = context.store
     release, version = payload["release"], payload["version"]
@@ -362,7 +371,7 @@ def build(context, payload):
     if inventory.get("schema") != 4 or actual != expected:
         raise ValueError("The generated image inventory does not match the saved release selection.")
     write_json(stage / "manifests/server-selection.json", {"expected": sorted(expected), "release_type": release["id"], "inventory": inventory})
-    shutil.move(result["image"], stage / "images/disk.img")
+    shutil.move(result["image"], stage / "images/disk.img", copy_function=copy_sparse_image)
     shutil.copy2(result["image_record"], stage / "manifests/image.json")
     shutil.copy2(result["inventory"], stage / "manifests/MODULES.JSON")
     shutil.copy2(result["image_plan"], stage / "manifests/image-adds.txt")
