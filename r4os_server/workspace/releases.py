@@ -157,13 +157,15 @@ def import_defaults(store, name, local, source=None):
                                     member["targets"] = sorted(set(member.get("targets", [])) | set(extra))
                                     member["selected"] = True
                         db.execute("UPDATE release_types SET members=?,revision=revision+1,updated=? WHERE id='test'", (json.dumps(members), now()))
-    if not local.get("commit") or not local.get("modules"):
+    if not local.get("commit"):
         return
     with store.connect() as db:
         db.execute("BEGIN IMMEDIATE")
         previous = db.execute("SELECT commit_id FROM imports WHERE name=?", (name,)).fetchone()
+        if not previous and not local.get("modules"):
+            return
         canonical = all(module.get("validated") or "manifest" not in module for module in local["modules"])
-        marker = "canonical-import:" + name
+        marker = "canonical-import-v3:" + name
         repair = bool(previous and canonical and (previous[0] != local["commit"] or not db.execute("SELECT 1 FROM kv WHERE key=?", (marker,)).fetchone()))
         if previous and not repair:
             return

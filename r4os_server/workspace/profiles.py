@@ -161,7 +161,7 @@ def validate(context, root, discovered):
                 for key in ('kind','name','language'):
                     if module[key] != plan[key]: raise ValueError('Manifest differs from the SDK plan: '+key)
                 profile = plan_profile(package, module, plan)
-                module.update(scope=plan.get('image_scope','none'), optimization=plan.get('optimization'),
+                module.update(scope=plan.get('image_scope',module.get('scope','none')), optimization=plan.get('optimization'),
                               sdk_profile=sdk_packages.provenance(package,profile), supported=True, validated=True,
                               validation_toolset=tools['id'], reason='')
             else:
@@ -183,7 +183,7 @@ def validate(context, root, discovered):
 
 def scan(root, name, *, archive=False, core_repository=False):
     root = Path(root)
-    if core_repository: files=[]
+    if core_repository or name=='r4os-recovery': files=[]
     elif archive: files=[p.relative_to(root).as_posix() for p in sorted(root.rglob('*.R4MF'))]
     else:
         result = subprocess.run(['git','-C',root,'ls-files','-z','--','*.R4MF'],env=clean_env(),capture_output=True,check=True,timeout=15)
