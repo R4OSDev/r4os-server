@@ -261,6 +261,11 @@ def module_build(context,root,owner,module,tools,output):
     if extras.exists():args+=['-AdditionalLibrariesFile',extras]
     if development_file:args+=['-DevelopmentProfile',development_file,'-Technical']
     dependency_roots=[]
+    if module['language']=='Rust':
+        dependency_roots.append(str(libraries))
+        cargo=module_root/'Cargo.toml'
+        if cargo.is_file() and 'r4os-library-helpers' in cargo.read_text(encoding='utf-8'):
+            args+=['-LibraryHelpersRoot',libraries]
     for name,source_id in module.get('source_ids',{}).items():
         dependency_roots.append(str(root/'Repositories'/owner_relative(name)))
     if extras.exists():
