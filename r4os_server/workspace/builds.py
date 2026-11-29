@@ -217,7 +217,7 @@ def module_build(context,root,owner,module,tools,output):
     bound=any(owner.resolve().is_relative_to((root/'Repositories'/name).resolve()) for name in ('Core/SDK','Core/Contract','Libraries','Recovery'))
     if (module_root/'build.zig.zon').is_file() and not bound:
         context.run(['pwsh','-NoLogo','-NoProfile','-File',sdk/'Tools/Sync-ComponentPins.ps1','-SdkRoot',sdk,'-ProjectRoot',module_root,'-Write'],timeout=120)
-    if (module.get('native_archives') or (owner == libraries and module['kind']=='R4L')) and not development:
+    if module.get('native_archives') and not development:
         output.mkdir(parents=True,exist_ok=True)
         if owner == libraries:
             unit=Path(module['manifest']).parent
