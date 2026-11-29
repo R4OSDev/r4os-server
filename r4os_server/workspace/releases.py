@@ -231,7 +231,7 @@ def preview(store, key):
                 source=package['manifest']['sdk_source'] if key=='sdk' else package['manifest']['sources'][key]
                 modules=profiles.scan(paths[role],repo['display_name'],archive=True)['modules'] if key=='libraries' else []
                 for module in modules:
-                    offered=[name for name,p in package['manifest']['profiles'].items() if p['language']==module['language'] and p['role']==('native' if module['id'].startswith('native-') else 'module')]
+                    offered=[name for name,p in package['manifest']['profiles'].items() if p['language']==module['language'] and p['role']==('native' if module['id'].startswith('native-') else 'module') and p.get('kind', module['kind'])==module['kind']]
                     if len(offered)!=1:module.update(supported=False,reason='No unambiguous SDK profile.')
                     else:module.update(supported=True,validated=True,sdk_profile=sdk_packages.provenance(package,offered[0]))
                 repos[repo['name']]=dict(repo,local=dict(repo['local'],commit=source['commit'],dirty=False,modules=modules))

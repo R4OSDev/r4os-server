@@ -215,6 +215,29 @@ def module_build(context,root,owner,module,tools,output):
     bound=any(owner.resolve().is_relative_to((root/'Repositories'/name).resolve()) for name in ('Core/SDK','Core/Contract','Libraries','Recovery'))
     if (module_root/'build.zig.zon').is_file() and not bound:
         context.run(['pwsh','-NoLogo','-NoProfile','-File',sdk/'Tools/Sync-ComponentPins.ps1','-SdkRoot',sdk,'-ProjectRoot',module_root,'-Write'],timeout=120)
+    if (module.get('native_archives') or (owner == libraries and module['kind']=='R4L')) and not development:
+        output.mkdir(parents=True,exist_ok=True)
+        if owner == libraries:
+            unit=Path(module['manifest']).parent
+            if len(unit.parts)!=1:
+                raise ValueError('A system library needs its SDK-declared unit directory.')
+            context.run(['pwsh','-NoLogo','-NoProfile','-File',libraries/'Build.ps1',unit.name,'-j2'],cwd=libraries,timeout=10800)
+            produced=libraries/unit/'zig-out'/(module['id']+'.'+module['kind'])
+            artifact=output/produced.name
+            shutil.copyfile(produced,artifact)
+        else:
+            configure_owner(root,owner,tools,output)
+            context.run(['pwsh','-NoLogo','-NoProfile','-File',owner/'Build.ps1','-j2'],cwd=owner,timeout=7200)
+            artifact=output/(module['id']+'.'+module['kind'])
+        profile=toolsets.package_paths(context.store,manifest)['HostTools']
+        host=sdk_packages.strict_json((profile/'RustToolsProfile.json').read_bytes())['hosts']['Linux']
+        inspection,_=context.run([profile/host['packager'],'--inspect',artifact],timeout=60)
+        signature={'file':artifact.name,'bytes':artifact.stat().st_size,'sha256':digest(artifact)}
+        receipt={'schema':1,'status':'success','technical':False,'owner':'Libraries/Build.ps1' if owner==libraries else 'Build.ps1',
+                 'sdk_profile':{'id': selected['profile'], 'hashes': selected['profile_sources'], 'technical':False},
+                 'sdk_source':selected,'artifact':signature,'container_inspection':inspection}
+        write_json(output/'build.json',receipt)
+        return [artifact],receipt
     # Use the SDK's explicit Rust owner entry point. In SDK 0.64.145 the generic
     # wrapper forwards a stale native exit code after a successful Rust receipt.
     script='Build-RustModule.ps1' if module['language']=='Rust' else 'Build-Project.ps1'

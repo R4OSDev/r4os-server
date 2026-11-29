@@ -83,7 +83,10 @@ def selection_catalog(context, tools, root, components):
     paths=toolsets.package_paths(context.store,sdk_packages.strict_json((tools/'toolset.json').read_bytes()))
     profile=sdk_packages.strict_json((paths['HostTools']/'RustToolsProfile.json').read_bytes())
     executable=paths['HostTools']/profile['hosts']['Linux']['catalog']
-    return executable, {'catalog_sha256':digest(executable),'selection':sorted({m['target'] for m in components if m.get('target')})}
+    base=context.job['payload']['release']['base']
+    included_scopes={'slim',base}
+    extra=sorted({m['target'] for m in components if m.get('target') and m.get('scope') not in included_scopes})
+    return executable, {'catalog_sha256':digest(executable),'selection':extra}
 
 
 def project_adapter(root, tool, map_path, targets):
@@ -303,7 +306,8 @@ def build(context, payload):
         if module["id"] == "R4VIDEO":
             mirror = root / "Repositories/Libraries/R4VIDEO/zig-out/R4VIDEO.R4L"
             mirror.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copy2(paths[0], mirror)
+            if paths[0] != mirror:
+                shutil.copy2(paths[0], mirror)
         component_receipts.append({"source_binding": module.get("source_binding"), "repository": name, "module": module["id"], "commit": payload["sources"][name],
                                    "files": [{"name": path.name, "sha256": digest(path)} for path in paths], "plan": plan})
     context.phase("Building Distribution host tools and resources")
