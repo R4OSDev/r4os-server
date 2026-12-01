@@ -3,7 +3,7 @@ import json
 
 from .store import Conflict, identifier
 
-CATEGORIES = ("Undefined", "Core", "Driver", "Protocol", "App", "Diagnostic", "Service", "Subsystem", "Game")
+CATEGORIES = ("Undefined", "Core", "System", "Driver", "Protocol", "App", "Diagnostic", "Service", "Subsystem", "Game")
 
 
 def initialize(db):
