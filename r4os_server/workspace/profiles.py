@@ -138,11 +138,13 @@ def manifest_view(context, root, module, repo, tools):
         yield owner
 
 
-def validate(context, root, discovered):
+def validate(context, root, discovered, *, repo=None):
     from . import toolsets, sdk_packages
     try:
         from . import builds
-        repo=next((repo for repo in context.store.repositories() if (context.store.root/'Repositories'/repo['directory']).resolve()==Path(root).resolve()),None)
+        if repo is None:
+            repo = next((item for item in context.store.repositories()
+                         if (context.store.root/'Repositories'/item['directory']).resolve() == Path(root).resolve()), None)
         if repo: _,tools,package,_=builds.selection(context.store,repo['name'])
         else:
             _,tools=toolsets.active(context.store);package=sdk_packages.get(context.store,tools['sdk_id'])

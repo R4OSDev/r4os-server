@@ -1,4 +1,5 @@
 """GitHub connections, private credentials and queued checkout removal."""
+from contextlib import nullcontext
 import json
 import errno
 import logging
@@ -191,8 +192,8 @@ def get(store, key, *, db=None):
     return record(store, row)
 
 
-def list_connections(store):
-    with store.connect() as db:
+def list_connections(store, *, db=None):
+    with (store.connect() if db is None else nullcontext(db)) as db:
         return [record(store, row) for row in db.execute("SELECT * FROM connections ORDER BY CASE id WHEN 'main' THEN 0 ELSE 1 END,created,id")]
 
 

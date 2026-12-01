@@ -132,6 +132,7 @@ window.R4 = (() => {
     if(!dialog.open) dialog.showModal();
   };
   ui.navigate = async () => {
+    ui.current?.onLeave?.();
     clearTimeout(ui.poll);
     document.querySelector('#detail-dialog')?.close();
     const parts=location.hash.slice(1).split('/');

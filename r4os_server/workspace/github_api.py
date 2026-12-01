@@ -4,7 +4,10 @@ from http.client import HTTPSConnection
 import json
 import os
 from pathlib import Path
+import re
 from urllib.parse import quote, urlsplit
+
+_MISSING = object()
 
 
 class GitHubFailure(RuntimeError):
@@ -22,10 +25,36 @@ class Reader:
         return self.stream.read(size)
 
 
+class ReleaseReads:
+    """Share release metadata inside one refresh, with bounded HTTP validators."""
+
+    def __init__(self, previous):
+        self.previous = previous
+        self.responses = {}
+        self.validators = {}
+        self.size = 0
+
+    @staticmethod
+    def supports(suffix):
+        return suffix.startswith(('/git/ref/tags/', '/git/tags/', '/releases/tags/')) or bool(
+            re.fullmatch(r'/releases/[0-9]+/assets\?per_page=100&page=[0-9]+', suffix))
+
+    def remember(self, suffix, value, size=0, etag=None):
+        weight = size + len(suffix) + len(etag or '') + 64
+        if self.size + weight > 512 * 1024:
+            return value
+        self.size += weight
+        self.responses[suffix] = value
+        if etag and re.fullmatch(r'(?:W/)?"[\x21\x23-\x7e]{1,512}"', etag):
+            self.validators[suffix] = {'etag': etag, 'value': value, 'size': size}
+        return value
+
+
 class Client:
     def __init__(self, repo, token, check=lambda: None):
         self.repo, self.token, self.check = repo, token, check
         self.base = '/repos/'+quote(repo['owner'], safe='')+'/'+quote(repo['display_name'], safe='')
+        self.release_reads = None
 
     def headers(self, accept='application/vnd.github+json'):
         headers={'User-Agent': 'R4OS-Server', 'Accept': accept, 'X-GitHub-Api-Version': '2026-03-10'}
@@ -44,8 +73,23 @@ class Client:
 
     def request(self, method, suffix, body=None, *, file=None, upload=False, missing=False):
         self.check()
-        connection = HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=40)
         headers = self.headers()
+        reads = self.release_reads if method == 'GET' and not upload and body is None and file is None else None
+        if reads is not None and not reads.supports(suffix):
+            reads = None
+        previous = None
+        if reads is not None:
+            if suffix in reads.responses:
+                value = reads.responses[suffix]
+                if value is _MISSING:
+                    if not missing:
+                        raise self.failure(404)
+                    return None
+                return value
+            previous = reads.previous.get(suffix) if self.token else None
+            if previous is not None:
+                headers['If-None-Match'] = previous['etag']
+        connection = HTTPSConnection('uploads.github.com' if upload else 'api.github.com', timeout=40)
         stream = None
         try:
             if file is not None:
@@ -61,13 +105,20 @@ class Client:
             connection.request(method, self.base+suffix, body=payload, headers=headers)
             response = connection.getresponse()
             raw = response.read(16*1024**2+1)
+            if response.status == 304 and previous is not None:
+                return reads.remember(suffix, previous['value'], previous['size'], previous['etag'])
             if response.status == 404 and missing:
+                if reads is not None:
+                    reads.remember(suffix, _MISSING)
                 return None
             if not 200 <= response.status < 300:
                 raise self.failure(response.status)
             if len(raw) > 16*1024**2:
                 raise GitHubFailure(502, 'The GitHub response is too large.')
-            return json.loads(raw) if raw else None
+            value = json.loads(raw) if raw else None
+            if reads is not None:
+                reads.remember(suffix, value, len(raw), response.getheader('ETag') if self.token and value is not None else None)
+            return value
         except (OSError, UnicodeError, json.JSONDecodeError):
             raise GitHubFailure(503, 'The GitHub connection failed. Local build files have been retained.') from None
         finally:

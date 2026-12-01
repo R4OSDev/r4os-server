@@ -7,7 +7,9 @@
   let sdkChoice=sdkStored('sdk-release'),sdkCustom=sdkStored('sdk-custom'),sdkData=null,sdkError='',sdkSending=false,sdkRequest=0;
   let sdkTools=null,sdkDetailsOpen=sdkStored('sdk-details-open')==='1';
   const sdkToolDrafts=new Map();
-  let overviewRequest=0,overviewGeneration=0;
+  let overviewRequest=0,overviewGeneration=0,overviewScroll=0;
+  let metadataRevision=0;
+  const confirmedMetadata=new Map(),savingMetadata=new Set();
   const buildRequests=new Set(),buildErrors=new Map();
   const active=job=>['queued','running'].includes(job.status);
   const status=value=>'<span class="badge">'+E(states[value]||value||'Unknown')+'</span>';
@@ -51,15 +53,30 @@
     if(ctx.sub==='releases')return releaseView(ctx);
     if(ctx.sub==='test-configurations')return testView(ctx);
     if(ctx.sub==='logs')return logsView(ctx);
-    return loadOverview(ctx);
+    ctx.onLeave=()=>{
+      if(overviewGeneration===ctx.generation)overviewScroll=U.scrollContainer().scrollTop;
+    };
+    const cached=!!lastState;
+    if(cached){
+      overviewGeneration=ctx.generation;
+      renderOverview(ctx,lastState);
+      U.scrollContainer().scrollTop=overviewScroll;
+    }
+    await loadOverview(ctx,cached);
+    if(ctx.leaf&&ctx.generation===U.generation)await details(ctx.leaf);
   };
   async function loadOverview(ctx,partial=false){
     if(ctx.generation!==U.generation)return;
-    const request=++overviewRequest;clearTimeout(U.poll);U.poll=null;
+    const request=++overviewRequest,revision=metadataRevision;clearTimeout(U.poll);U.poll=null;
     try{
       const state=await api('state');if(ctx.generation!==U.generation||request!==overviewRequest)return;
+      // An older read can arrive after a successful metadata write.
+      for(const [name,saved] of confirmedMetadata){
+        if(saved.revision<=revision){confirmedMetadata.delete(name);continue;}
+        const repo=state.repositories.find(item=>item.name===name);
+        if(repo)repo.server_metadata=saved.metadata;
+      }
       lastState=state;overviewGeneration=ctx.generation;renderOverview(ctx,state,partial);
-      if(ctx.leaf&&!partial)await details(ctx.leaf);
     }catch(error){
       if(ctx.generation!==U.generation||request!==overviewRequest)return;
       if(!partial||overviewGeneration!==ctx.generation)throw error;
@@ -133,6 +150,19 @@
     if(list&&list.hidden===matches)list.hidden=!matches;
     const empty=document.querySelector('#repository-filter-empty');if(empty&&empty.hidden!==matches)empty.hidden=matches;
   }
+  function applySavedMetadata(saved){
+    confirmedMetadata.set(saved.name,{revision:++metadataRevision,metadata:saved.server_metadata});
+    const repo=lastState?.repositories.find(item=>item.name===saved.name);
+    if(repo)repo.server_metadata=saved.server_metadata;
+    const ctx=U.current;
+    if(ctx?.view!=='repositories'||ctx.sub!=='overview'||overviewGeneration!==ctx.generation)return;
+    const row=document.querySelector('#repository-overview [data-record-key="'+CSS.escape(saved.name)+'"]');
+    if(!row)return;
+    const classification=saved.server_metadata.category||'Undefined';
+    row.dataset.category=classification;
+    row.querySelector('[aria-label="Category"] .badge').textContent=classification;
+    applyFilter();
+  }
   async function openBuild(name){
     const generation=U.generation,value=await api('items/'+encodeURIComponent(name)+'/build');
     if(!value.enabled){
@@ -158,12 +188,16 @@
     U.status('Build queued. Open Jobs to follow progress.');return job;
   }
   async function editRepository(name){
+    if(savingMetadata.has(name))throw new Error('This repository’s metadata is being saved.');
+    const generation=U.generation;
     const {repository:repo}=await api('items/'+encodeURIComponent(name));
+    if(generation!==U.generation)return;
     U.open('Edit '+(repo.display_name||repo.name),'<form id="repository-metadata" data-name="'+E(repo.name)+'" class="stack-form"><p class="muted">'+E(repo.owner||'')+' / '+E(repo.display_name||repo.name)+'</p><label>Category<select name="category">'+(lastState?.categories||[]).map(value=>'<option value="'+E(value)+'"'+(value===repo.server_metadata.category?' selected':'')+'>'+E(value)+'</option>').join('')+'</select></label><div class="form-actions"><button type="submit" class="button primary">Save</button><button type="button" class="button subtle" data-action="close-dialog">Cancel</button></div><p class="form-message" role="alert"></p></form>');
   }
   async function details(name){
     dialogJob=null;dialogGeneration=U.generation;
-    const value=await api('items/'+encodeURIComponent(name)),repo=value.repository,local=repo.local||{};
+    const generation=U.generation,value=await api('items/'+encodeURIComponent(name)),repo=value.repository,local=repo.local||{};
+    if(generation!==U.generation)return;
     let html='<p class="detail-description">'+E(repo.description)+'</p><p><a href="'+E(repo.url)+'" target="_blank" rel="noopener noreferrer">Open on GitHub</a></p>';
     html+='<div class="property-grid"><div>Local status<br>'+status(local.status||'missing')+'</div><div>Default branch<br>'+E(repo.default_branch)+'</div><div>Commit<br><code>'+E(local.commit||'—')+'</code></div><div>Remote commit<br><code>'+E(local.remote_commit||'Not checked yet')+'</code></div></div>';
     if(local.path)html+='<p class="muted">'+E(local.path)+'</p>';
@@ -569,11 +603,15 @@
     }
 
     if(event.target.id==='repository-metadata'){
-      event.preventDefault();const form=event.target,ctx=U.current,submit=form.querySelector('[type=submit]');submit.disabled=true;
+      event.preventDefault();const form=event.target,ctx=U.current,submit=form.querySelector('[type=submit]'),name=form.dataset.name;
+      if(savingMetadata.has(name))return;
+      savingMetadata.add(name);submit.disabled=true;
       try{
-        await api('items/'+encodeURIComponent(form.dataset.name)+'/metadata',{method:'PUT',body:{category:new FormData(form).get('category')}});
-        if(ctx.generation===U.generation&&form.isConnected){await refreshPage(ctx);if(form.isConnected)form.closest('dialog').close();U.status('Repository category saved.');}
-      }catch(error){form.querySelector('.form-message').textContent=error.message;submit.disabled=false;}
+        const saved=await api('items/'+encodeURIComponent(name)+'/metadata',{method:'PUT',body:{category:new FormData(form).get('category')}});
+        applySavedMetadata(saved);
+        if(ctx.generation===U.generation&&form.isConnected){form.closest('dialog').close();U.status('Repository category saved.');}
+      }catch(error){form.querySelector('.form-message').textContent=error.message;}
+      finally{savingMetadata.delete(name);submit.disabled=false;}
       return;
     }
     const form=event.target;if(!['repository-build','repository-build-publish','release-new','release-edit','release-build','test-configuration'].includes(form.id))return;

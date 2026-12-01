@@ -17,11 +17,15 @@ def initialize(db):
         metadata TEXT NOT NULL, created TEXT NOT NULL)''')
 
 
-def get(store, name):
-    store.require_repository(name)
-    with store.connect() as db: row = db.execute('SELECT * FROM sdk_projects WHERE repository_name=?',(name,)).fetchone()
+def options(row):
     return {'sdk_id':row['sdk_id'] if row else None, 'libraries':json.loads(row['libraries']) if row else [],
             'development_id':row['development_id'] if row else None}
+
+
+def get(store, name):
+    store.require_repository(name)
+    with store.connect() as db:
+        return options(db.execute('SELECT * FROM sdk_projects WHERE repository_name=?',(name,)).fetchone())
 
 
 def save(store, name, value):

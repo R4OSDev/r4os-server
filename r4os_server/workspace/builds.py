@@ -1,5 +1,6 @@
 """Pinned project builds through the selected SDK's owner builders."""
 from datetime import datetime
+from functools import cache, partial
 import hashlib
 import json
 import os
@@ -12,7 +13,7 @@ import tarfile
 from . import core, catalog, sdk_packages, sdk_projects, toolsets
 from .profiles import fields
 from .process import clean_env
-from .store import identifier, now, under
+from .store import identifier, now, require_available, resolve_source, under
 from .toolsets import active, clone_snapshot, digest, write_json
 
 ROLES = {"r4os-app-":"Apps","r4os-games-":"Apps","r4os-service-":"Services","r4os-diagnostic-":"Diagnostics",
@@ -21,28 +22,39 @@ CENTRAL = {"r4os-core":"Core","r4os-libraries":"Libraries",
            "r4os-distribution":"Distribution","r4os-recovery":"Recovery"}
 
 
-def selection(store, name):
-    options=sdk_projects.get(store,name)
-    path,tools=active(store)
-    if options['sdk_id'] and tools['sdk_id']!=options['sdk_id']:
+def _select_toolset(root, sdk_id, active_tools, load_toolset):
+    path, tools = active_tools()
+    if sdk_id and tools['sdk_id'] != sdk_id:
         matches=[]
-        for candidate in (store.root/'BuildTools/Toolsets').glob('*/toolset.json'):
+        for candidate in (root/'BuildTools/Toolsets').glob('*/toolset.json'):
             try:
-                candidate_path,candidate_tools=toolsets.load(store,candidate.parent.name)
-                if candidate_tools['sdk_id']==options['sdk_id']:matches.append((candidate_path,candidate_tools))
+                candidate_path, candidate_tools = load_toolset(candidate.parent.name)
+                if candidate_tools['sdk_id'] == sdk_id:
+                    matches.append((candidate_path, candidate_tools))
             except ValueError:continue
         if len(matches)!=1:raise ValueError('Set up the SDK selected for this repository.')
         path,tools=matches[0]
+    return path, tools
+
+
+def selection(store, name):
+    options = sdk_projects.get(store, name)
+    path, tools = _select_toolset(store.root, options['sdk_id'], partial(active, store), partial(toolsets.load, store))
     return path,tools,sdk_packages.get(store,tools['sdk_id']),options
 
 
 def inputs(store,value):
-    repo=store.require_repository(value.get('name',''));local=repo['local']
-    module=next((dict(item) for item in local.get('modules',[]) if item['id']==value.get('target')),None)
+    repo = store.require_repository(value.get('name', ''))
+    return _inputs(repo, value.get('target'), partial(selection, store), store.source_repository, store.require_repository)
+
+
+def _inputs(repo, target, select, source_repository, require_repository):
+    local=repo['local']
+    module=next((dict(item) for item in local.get('modules',[]) if item['id']==target),None)
     if module is None:raise ValueError('The build target was not found in the repository.')
     if module.get('supported') is False:raise ValueError(module.get('reason','The SDK has not validated this target.'))
     if not local.get('commit') or local.get('dirty'):raise ValueError('A downloaded, clean source revision is required.')
-    _,tools,package,options=selection(store,repo['name'])
+    _,tools,package,options=select(repo['name'])
     declared=module.get('sdk_profile')
     if not declared or declared.get('sdk_id')!=package['id']:
         raise ValueError('Refresh the repository to obtain its SDK-owned profile selection.')
@@ -54,11 +66,11 @@ def inputs(store,value):
     system={'r4os-core','r4os-libraries'}
     for name in module.get('source_repositories',[]):
         if name in system:continue
-        source=store.source_repository(name,repo['connection_id'])
+        source=source_repository(name,repo['connection_id'])
         if not source['local'].get('commit') or source['local'].get('dirty'):raise ValueError(name+': a clean local source dependency is required.')
         sources[source['name']]=source['local']['commit'];module['source_ids'][name]=source['name']
     for extra in options['libraries']:
-        source=store.require_repository(extra['repository'])
+        source=require_repository(extra['repository'])
         if not source['local'].get('commit') or ('commit' in extra and source['local']['commit']!=extra['commit']) or source['local'].get('dirty'):raise ValueError(extra['id']+': additional library pin differs from the local source.')
         sources[source['name']]=source['local']['commit']
     payload={'target':module['id'],'module':module,'commit':local['commit'],'toolset':tools['id'],'sdk_id':package['id'],
@@ -66,6 +78,57 @@ def inputs(store,value):
     if core.is_core(repo):
         payload['source_binding']=core.binding(module, local['commit'], package)
     return repo,payload
+
+
+class Preview:
+    """Resolve read-only build inputs from one overview snapshot."""
+
+    def __init__(self, store, db, repositories, connections):
+        self.repositories = {repo['name']: repo for repo in repositories}
+        self.connections = {connection['id']: connection for connection in connections}
+        self.projects = {row['repository_name']: sdk_projects.options(row) for row in db.execute('SELECT * FROM sdk_projects')}
+        get_package = cache(partial(sdk_packages.get, store, db=db))
+        load_toolset = cache(partial(toolsets.load, store, get_package=get_package))
+        self.active_tools, self.active_error = None, ''
+        try:
+            self.active_tools = toolsets.active(store, db=db, load_toolset=load_toolset)
+        except ValueError as error:
+            self.active_error = str(error)
+
+        @cache
+        def sdk_selection(sdk_id):
+            path, tools = _select_toolset(store.root, sdk_id, self.active, load_toolset)
+            return path, tools, get_package(tools['sdk_id'])
+
+        self.sdk_selection = sdk_selection
+
+    def active(self):
+        if self.active_tools is None:
+            raise ValueError(self.active_error)
+        return self.active_tools
+
+    def options(self, name):
+        return self.projects.get(name) or sdk_projects.options(None)
+
+    def selection(self, name):
+        options = self.options(name)
+        return (*self.sdk_selection(options['sdk_id']), options)
+
+    def require_repository(self, name):
+        identifier(name)
+        repo = self.repositories.get(name)
+        if repo is None:
+            raise ValueError('Repository not found. Its connection may have been removed.')
+        return require_available(repo, self.connections[repo['connection_id']])
+
+    def source_repository(self, name, connection_id):
+        def candidates(scope):
+            return (repo for repo in self.repositories.values() if repo['connection_id'] == scope
+                    and repo['enabled'] and self.connections[scope]['status'] == 'ready')
+        return resolve_source(name, connection_id, candidates, self.require_repository)
+
+    def inputs(self, repo, target):
+        return _inputs(repo, target, self.selection, self.source_repository, self.require_repository)
 
 
 def enqueue(store,value):

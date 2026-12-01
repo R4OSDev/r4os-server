@@ -85,14 +85,22 @@ def dispatch(handler):
             if parts[2:] == ["delete-preview"] and read:
                 return handler.json(200, connections.preview_delete(store, key))
         if parts == ["state"] and read:
-            worker = store.setting("worker", {})
-            repositories = store.repositories()
-            for repo in repositories:
-                repo['build_release'] = github_build.view(store, repo)
-            return handler.json(200, {"repositories": repositories, "catalog": store.setting("catalog", {}),
-                                      "categories": repo_metadata.CATEGORIES, "update_count": sum(bool(update_candidate(repo)) for repo in repositories),
-                                      "worker": dict(worker, ready=time.time() - worker.get("heartbeat", 0) < 20),
-                                      "jobs": store.jobs(), "active_jobs":store.active_jobs(), "connections": connections.list_connections(store), "project_root": store.project_root})
+            with store.connect() as db:
+                db.execute('BEGIN')
+                worker = store.setting('worker', {}, db=db)
+                repository_rows = store.repositories(enabled_only=False, db=db)
+                active_jobs = store.active_jobs(db=db)
+                connection_list = connections.list_connections(store, db=db)
+                repositories = github_build.overview(store, db, repository_rows, connection_list, active_jobs)
+                result = {
+                    'repositories': repositories, 'catalog': store.setting('catalog', {}, db=db),
+                    'categories': repo_metadata.CATEGORIES,
+                    'update_count': sum(bool(update_candidate(repo)) for repo in repositories),
+                    'worker': dict(worker, ready=time.time() - worker.get('heartbeat', 0) < 20),
+                    'jobs': store.jobs(db=db), 'active_jobs': active_jobs,
+                    'connections': connection_list, 'project_root': store.project_root,
+                }
+            return handler.json(200, result)
         if len(parts) == 3 and parts[0] == "items" and parts[2] == "metadata" and method == "PUT":
             return handler.json(200, repo_metadata.save(store, parts[1], data(handler)))
         if len(parts) == 3 and parts[0] == "items" and parts[2] == "publication" and method == "PUT":

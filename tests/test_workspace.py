@@ -524,6 +524,7 @@ class WorkspaceTests(unittest.TestCase):
         self.assertIn('connection changed',self.store.job(child['id'])['error'])
 
     def test_bulk_updates_pin_targets_and_preserve_changes_while_waiting(self):
+        from r4os_server.workspace import profiles
         from r4os_server.workspace.worker import execute
         source = self.root / "bulk-upstream"
         source.mkdir()
@@ -536,7 +537,7 @@ class WorkspaceTests(unittest.TestCase):
         git("add", ".")
         git("commit", "-m", "first")
         context = self.context()
-        names = ["current", "empty", "modified", "missing", "disabled", "removed", "late", *["queued-" + str(i) for i in range(1, 5)]]
+        names = ["current", "empty", "modified", "missing", "disabled", "removed", "late", *["queued-" + str(i) for i in range(1, 7)]]
         for number, name in enumerate(names, 1):
             metadata = {"id": number, "name": name, "display_name": name, "owner": "R4OSDev",
                         "url": "https://github.com/R4OSDev/" + name, "clone_url": source.as_uri(), "default_branch": "main"}
@@ -563,21 +564,38 @@ class WorkspaceTests(unittest.TestCase):
         other_repo = self.store.repositories(other["id"])[0]
         self.store.local(other_repo["name"], {"status": "outdated", "commit": "a" * 40})
         job = self.store.enqueue("update_all", payload={"connection_id": "main", "targets": [{"name": "current"}]})
-        self.assertEqual([item["name"] for item in job["payload"]["targets"]], ["queued-" + str(i) for i in range(1, 5)])
+        self.assertEqual([item["name"] for item in job["payload"]["targets"]], ["queued-" + str(i) for i in range(1, 7)])
         catalog.inspect(context, "late")  # An update discovered after queueing is not added.
         self.assertEqual(self.store.enqueue("update_all", payload={"connection_id": "main"})["payload"], job["payload"])
         dirty = catalog.repository_path(self.store, self.store.repository("queued-1")) / "README.md"
         dirty.write_text("preserve changes made while queued\n")
+        current = catalog.repository_path(self.store, self.store.repository('queued-5'))
+        context.git(current, 'merge', '--ff-only', 'FETCH_HEAD')
+        catalog.inspect(context, 'queued-5')
+        diverged = catalog.repository_path(self.store, self.store.repository('queued-6'))
+        (diverged/'README.md').write_text('a local commit\n')
+        context.git(diverged, '-c', 'user.name=Workspace Test', '-c', 'user.email=test@example.invalid', 'commit', '-am', 'local branch')
         with self.store.connect() as db:
             db.execute("UPDATE repositories SET enabled=0 WHERE name='queued-2'")
             db.execute("DELETE FROM repositories WHERE name='queued-3'")
         self.store.change_job(job["id"], status="running")
-        with patch.object(catalog, "inspect", wraps=catalog.inspect) as inspected:
+        with patch.object(Context, 'repository_git', autospec=True, side_effect=Context.repository_git) as remote, \
+             patch.object(profiles, 'validate', wraps=profiles.validate) as validated:
             result = execute(Context(self.store, job))
-        self.assertEqual({call.args[1] for call in inspected.call_args_list}, {"queued-1", "queued-4"})
-        self.assertEqual(result["target_count"], 4)
-        self.assertEqual([item["status"] for item in result["repositories"]], ["failed", "skipped", "skipped", "current"])
-        self.assertEqual(result["failed"], 1)
+        self.assertEqual([(call.args[1]['name'], call.args[4]) for call in remote.call_args_list],
+                         [('queued-4', 'fetch'), ('queued-5', 'fetch'), ('queued-6', 'fetch')])
+        self.assertEqual([call.kwargs['repo']['name'] for call in validated.call_args_list],
+                         ['queued-1', 'queued-4', 'queued-5', 'queued-6'])
+        self.assertEqual(result["target_count"], 6)
+        self.assertEqual([item["status"] for item in result["repositories"]],
+                         ["failed", "skipped", "skipped", "current", "skipped", "failed"])
+        self.assertEqual(result["failed"], 2)
+        updated = self.store.repository('queued-4')['local']
+        self.assertEqual(updated['commit'], git('rev-parse', 'HEAD'))
+        self.assertEqual(updated['remote_commit'], updated['commit'])
+        self.assertTrue(updated['checked_at'])
+        self.assertEqual((diverged/'README.md').read_text(), 'a local commit\n')
+        self.assertEqual(self.store.repository('queued-6')['local']['status'], 'diverged')
         self.assertEqual(dirty.read_text(), "preserve changes made while queued\n")
         for name in ("current", "late", "queued-2", "queued-4"):
             path = catalog.repository_path(self.store, self.store.repository(name)) / "README.md"

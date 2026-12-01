@@ -84,23 +84,23 @@ def clone_snapshot(context, original, destination, commit):
     context.git(destination, "remote", "set-url", "--push", "origin", "disabled://local-only")
 
 
-def load(store, key):
+def load(store, key, *, get_package=None):
     path = under(store.root/'BuildTools/Toolsets', identifier(key))
     try: manifest = sdk_packages.strict_json((path/'toolset.json').read_bytes())
     except (OSError, ValueError): raise ValueError('This SDK environment is not installed.') from None
     if manifest.get('schema') != 2 or not manifest.get('sdk_id'):
         raise ValueError('This environment uses the removed SDK contract. Set up a verified SDK package.')
     if manifest.get('status') != 'ready': raise ValueError('This SDK environment has not passed setup checks.')
-    package = sdk_packages.get(store, manifest['sdk_id'])
+    package = get_package(manifest['sdk_id']) if get_package else sdk_packages.get(store, manifest['sdk_id'])
     if manifest.get('sdk_profile_sources') != sdk_packages.provenance(package)['profile_sources']:
         raise ValueError('The installed environment belongs to different SDK profiles.')
     return path, manifest
 
 
-def active(store):
-    key = store.setting('active_toolset')
+def active(store, *, db=None, load_toolset=None):
+    key = store.setting('active_toolset', db=db)
     if not key: raise ValueError('Select and set up a verified SDK under Repositories → Tools.')
-    return load(store, key)
+    return load_toolset(key) if load_toolset else load(store, key)
 
 
 def package_paths(store, manifest):

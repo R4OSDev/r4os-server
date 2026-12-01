@@ -56,8 +56,11 @@ def root(store, key):
     return under(store.root/'BuildTools/SDK/Packages', identifier(key))
 
 
-def get(store, key, *, ready=True):
-    with store.connect() as db: row = db.execute('SELECT * FROM sdk_packages WHERE id=?', (identifier(key),)).fetchone()
+def get(store, key, *, ready=True, db=None):
+    if db is None:
+        with store.connect() as db:
+            return get(store, key, ready=ready, db=db)
+    row = db.execute('SELECT * FROM sdk_packages WHERE id=?', (identifier(key),)).fetchone()
     if row is None: raise ValueError('SDK package not found.')
     if ready and row['status'] != 'ready': raise ValueError('The SDK package has not passed complete verification.')
     return dict(strict_json(row['metadata']), id=row['id'], status=row['status'], error=row['error'])

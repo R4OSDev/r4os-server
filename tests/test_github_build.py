@@ -258,6 +258,79 @@ class GitHubBuildTests(unittest.TestCase):
         with patch.object(artifact_source,'head',side_effect=artifact_source.EmptySource('Empty GitHub source')):current=self.warm()
         self.assertEqual(current['artifact_state'],'not_applicable');self.assertFalse(current['enabled'])
 
+    def test_refresh_revalidates_shared_release_reads_after_assets_or_tag_change(self):
+        from r4os_server.workspace import artifact_source
+
+        tag = 'v0.1.0'
+        ref_url = '/git/ref/tags/' + tag
+        release_url = '/releases/tags/' + tag
+        assets_url = '/releases/17/assets?per_page=100&page=1'
+        proof = hashlib.sha256(b'artifact').hexdigest()
+        receipt = json.dumps({'schema':2, 'repository_id':5, 'target':'GAME', 'version':'0.1.0', 'commit':self.commit,
+                              'technical':False, 'sdk_profile':self.proof,
+                              'assets':[{'name':'GAME.R4X', 'size':8, 'sha256':proof}]}).encode()
+        assets = [
+            {'id':1, 'name':'r4os-build-GAME.json', 'state':'uploaded', 'size':len(receipt)},
+            {'id':2, 'name':'GAME.R4X', 'state':'uploaded', 'size':8, 'digest':'sha256:'+proof},
+        ]
+        resources = {
+            '/commits/main': ({'sha':self.commit}, None),
+            ref_url: ({'object':{'type':'commit','sha':self.commit}}, '"ref"'),
+            release_url: ({'id':17, 'tag_name':tag, 'draft':False}, '"release"'),
+            assets_url: (assets, '"assets"'),
+        }
+        calls = []
+
+        class Response(io.BytesIO):
+            def __init__(self, value, status, etag):
+                super().__init__(json.dumps(value).encode() if status == 200 else b'')
+                self.status, self.etag = status, etag
+
+            def getheader(self, name):
+                return self.etag if name == 'ETag' else None
+
+        class Connection:
+            def __init__(self, host, timeout):
+                pass
+
+            def request(self, method, url, *, body, headers):
+                suffix = url.removeprefix('/repos/R4OSDev/unusual-project')
+                validator = headers.get('If-None-Match')
+                calls.append((suffix, validator))
+                value, etag = resources.get(suffix, (None, None))
+                status = 404 if value is None else 304 if validator and validator == etag else 200
+                self.response = Response(value, status, etag)
+
+            def getresponse(self):
+                return self.response
+
+            def close(self):
+                self.response.close()
+
+        def artifact_states():
+            calls.clear()
+            return [item['state'] for item in self.warm()['artifacts']]
+
+        targets = [dict(self.module, version_valid=True), dict(self.module, id='EXTRA', version_valid=True)]
+        with patch.object(github_build, 'Client', Client), \
+             patch('r4os_server.workspace.github_api.HTTPSConnection', Connection), \
+             patch.object(artifact_source, 'targets', return_value=targets), \
+             patch.object(Client, 'asset_bytes', return_value=receipt):
+            self.assertEqual(artifact_states(), ['published', 'conflict'])
+            self.assertEqual(calls, [(key, None) for key in resources])
+            resources[assets_url] = ([], '"assets-removed"')
+            self.assertEqual(artifact_states(), ['conflict', 'conflict'])
+            self.assertEqual(calls, [('/commits/main',None), (ref_url,'"ref"'),
+                                     (release_url,'"release"'), (assets_url,'"assets"')])
+            del resources[release_url]
+            self.assertEqual(artifact_states(), ['ready', 'ready'])
+            self.assertIn((release_url, '"release"'), calls)
+            connection = connections.get(self.store, 'main')
+            connections.save(self.store, {'url':connection['url'], 'revision':connection['revision'],
+                                          'token':'replacement-fixture-token'}, 'main')
+            self.assertEqual(artifact_states(), ['ready', 'ready'])
+            self.assertTrue(all(validator is None for _, validator in calls))
+
     def test_multiple_targets_expose_missing_artifact_and_only_buildable_target(self):
         root=self.source/'module.R4MF';root.write_text(root.read_text().replace('0.1.0','0.2.0'))
         second=self.source/'Second/module.R4MF';second.parent.mkdir();second.write_text(root.read_text().replace('NAME=GAME','NAME=GAME2').replace('0.2.0','0.3.0'))

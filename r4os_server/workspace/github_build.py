@@ -1,4 +1,5 @@
 """Pinned builds, verifiable GitHub releases, and a worker-refreshed UI cache."""
+from collections import defaultdict
 from contextlib import contextmanager
 import fcntl
 import hashlib
@@ -9,7 +10,7 @@ import time
 from urllib.parse import quote
 
 from . import artifact_source, build_targets, builds, connections
-from .github_api import Client, GitHubFailure
+from .github_api import Client, GitHubFailure, ReleaseReads
 from .store import Conflict, identifier, under
 
 MARKER = '<!-- r4os-server-build:'
@@ -21,6 +22,9 @@ def initialize(db):
     db.execute('''CREATE TABLE IF NOT EXISTS github_release_status(
         repository_name TEXT PRIMARY KEY REFERENCES repositories(name) ON DELETE CASCADE,
         signature TEXT NOT NULL, checked_at REAL NOT NULL, payload TEXT NOT NULL)''')
+    db.execute('''CREATE TABLE IF NOT EXISTS github_release_validators(
+        repository_name TEXT PRIMARY KEY REFERENCES repositories(name) ON DELETE CASCADE,
+        scope TEXT NOT NULL, payload TEXT NOT NULL)''')
 
 
 def build_contract(payload):
@@ -29,16 +33,21 @@ def build_contract(payload):
 
 
 def signature(repo, connection, store=None):
+    settings = {}
+    if store is not None:
+        from . import sdk_projects
+        settings = {'sdk':store.setting('active_sdk'), 'options':sdk_projects.get(store, repo['name'])}
+    return _signature(repo, connection, settings)
+
+
+def _signature(repo, connection, settings):
+    targets = build_targets.targets(repo)
     value = {'id': repo['id'], 'owner': repo['owner'], 'repo': repo['display_name'], 'revision': connection['revision'],
              'available':repo.get('available'), 'private':repo.get('private'), 'listed':repo.get('listed'),
              'format':2, 'commit': repo['local'].get('commit'), 'remote_commit':repo['local'].get('remote_commit'), 'branch': repo['local'].get('branch'),
              'default_branch': repo.get('default_branch', ''), 'dirty': repo['local'].get('dirty'),
-             'targets': [(m['id'], m['version'], m.get('supported'), m.get('manifest')) for m in build_targets.targets(repo)]}
-    if store is not None:
-        from . import sdk_projects
-        value['sdk'] = store.setting('active_sdk')
-        value['options'] = sdk_projects.get(store, repo['name'])
-    value['profiles'] = [m.get('sdk_profile') for m in build_targets.targets(repo)]
+             'targets': [(m['id'], m['version'], m.get('supported'), m.get('manifest')) for m in targets],
+             'profiles': [m.get('sdk_profile') for m in targets], **settings}
     return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
 
 
@@ -125,7 +134,7 @@ def inspect_release(client, repo, module, commit, contract=None, *, tagged=_UNSE
     return state('published', PUBLISHED, tag=tag, release_id=release['id'], release_url=release_url(repo, tag))
 
 
-def persist(store, repo, connection, payload):
+def persist(store, repo, connection, payload, *, validators=None):
     key = signature(repo, connection, store)
     current = store.repository(repo['name'])
     latest = connections.get(store, current['connection_id'])
@@ -134,6 +143,14 @@ def persist(store, repo, connection, payload):
         db.execute('''INSERT INTO github_release_status VALUES(?,?,?,?) ON CONFLICT(repository_name)
                       DO UPDATE SET signature=excluded.signature,checked_at=excluded.checked_at,payload=excluded.payload''',
                    (repo['name'], key, time.time(), json.dumps(payload)))
+        if validators is not None:
+            scope, values = validators
+            if values:
+                db.execute('''INSERT INTO github_release_validators VALUES(?,?,?) ON CONFLICT(repository_name)
+                              DO UPDATE SET scope=excluded.scope,payload=excluded.payload''',
+                           (repo['name'], scope, json.dumps(values, ensure_ascii=False, separators=(',', ':'))))
+            else:
+                db.execute('DELETE FROM github_release_validators WHERE repository_name=?', (repo['name'],))
     return True
 
 
@@ -152,9 +169,15 @@ def refresh(context, name, *, raise_network_errors=False):
     modules = build_targets.targets(repo)
     result = {'format':2, 'targets':[], 'artifacts':[], 'artifact_state':'unknown'}
     network_error = None
+    scope = json.dumps([1, connection['id'], connection['revision'], repo['id'], repo['owner'], repo['display_name']])
+    with store.connect() as db:
+        saved = db.execute('SELECT payload FROM github_release_validators WHERE repository_name=? AND scope=?', (name, scope)).fetchone()
+    reads = ReleaseReads(json.loads(saved['payload']) if saved else {})
+    tags = {}
     context.phase('Checking GitHub release artifacts: '+repo['display_name'])
     try:
         client = Client(repo, connections.token(store, repo['connection_id']), context.check)
+        client.release_reads = reads
         commit = artifact_source.head(context,repo,client)
         result['remote_commit'] = commit
         remote_modules = artifact_source.targets(context,repo,client,commit)
@@ -170,7 +193,10 @@ def refresh(context, name, *, raise_network_errors=False):
                         contract = build_contract(selected)
                     except (ValueError,KeyError):pass  # Artifact reading does not require installed build tools.
                 if not connection['has_token'] and artifact_source.canonical(repo):
-                    tagged = artifact_source.tag(context,repo,module['version'])
+                    version = module['version']
+                    if version not in tags:
+                        tags[version] = artifact_source.tag(context, repo, version)
+                    tagged = tags[version]
                     if tagged is None:item=state('ready','No current release artifact is published.',tag='v'+module['version'])
                     else:item=inspect_release(client,repo,module,commit,contract,tagged=tagged)
                 else:item = inspect_release(client,repo,module,commit,contract)
@@ -193,7 +219,7 @@ def refresh(context, name, *, raise_network_errors=False):
         result.update(artifact_state='unknown',artifact_reason=detail)
         result['targets']=[dict(state('unknown',detail),id=module['id'],version=module['version']) for module in modules]
         if isinstance(error,(GitHubFailure,OSError,RuntimeError)) and not isinstance(error,Conflict):network_error=error
-    if not persist(store,repo,connection,result):
+    if not persist(store,repo,connection,result,validators=(scope,reads.validators)):
         raise Conflict('Repository or SDK settings changed during the artifact check. Refresh again.')
     if raise_network_errors and network_error is not None:raise network_error
     return result
@@ -201,6 +227,37 @@ def refresh(context, name, *, raise_network_errors=False):
 
 def view(store, repo, *, force=False):
     connection = connections.get(store, repo['connection_id'])
+    key = signature(repo, connection, store)
+    with store.connect() as db:
+        row = db.execute('SELECT * FROM github_release_status WHERE repository_name=?', (repo['name'],)).fetchone()
+        activity=db.execute("SELECT * FROM jobs WHERE subject=? AND kind IN ('build_publish','refresh','github_status') AND status IN ('queued','running') AND (kind='refresh' OR cancel=0)",(repo['name'],)).fetchall()
+    return _view(repo, connection, row, activity, key, lambda: builds.active(store),
+                 lambda target: builds.inputs(store, {'name':repo['name'], 'target':target}), force=force)
+
+
+def overview(store, db, repositories, connection_list, jobs):
+    """Assemble all build and artifact badges from one read transaction."""
+    preview = builds.Preview(store, db, repositories, connection_list)
+    sdk = store.setting('active_sdk', db=db)
+    releases = {row['repository_name']: row for row in db.execute('SELECT * FROM github_release_status')}
+    activity = defaultdict(list)
+    for job in jobs:
+        if job['kind'] == 'refresh' or (job['kind'] in ('build_publish', 'github_status') and not job['cancel']):
+            activity[job['subject']].append(job)
+    visible = []
+    for repo in repositories:
+        connection = preview.connections[repo['connection_id']]
+        if not repo['enabled'] or connection['status'] != 'ready':
+            continue
+        name = repo['name']
+        key = _signature(repo, connection, {'sdk':sdk, 'options':preview.options(name)})
+        repo['build_release'] = _view(repo, connection, releases.get(name), activity[name], key,
+                                      preview.active, lambda target: preview.inputs(repo, target))
+        visible.append(repo)
+    return visible
+
+
+def _view(repo, connection, row, activity, key, active_tools, validate_inputs, *, force=False):
     modules = build_targets.targets(repo)
     reason = ''
     if not repo['available']: reason = repo['unavailable_reason']
@@ -211,10 +268,6 @@ def view(store, repo, *, force=False):
     elif not modules: reason = 'This repository has no supported production build target.'
     elif not connection['has_token']: reason = 'Add a GitHub token with Contents write access to this connection.'
     elif repo.get('permissions',{}).get('push') is False: reason = 'This connection cannot write GitHub releases for the repository.'
-    key = signature(repo, connection, store)
-    with store.connect() as db:
-        row = db.execute('SELECT * FROM github_release_status WHERE repository_name=?', (repo['name'],)).fetchone()
-        activity=db.execute("SELECT * FROM jobs WHERE subject=? AND kind IN ('build_publish','refresh','github_status') AND status IN ('queued','running') AND (kind='refresh' OR cancel=0)",(repo['name'],)).fetchall()
     running=next((job for job in activity if job['kind']=='build_publish'),None)
     refreshing=next((job for job in activity if job['kind']=='refresh'),None)
     pending=next((job for job in activity if job['kind']=='github_status'),None)
@@ -225,7 +278,7 @@ def view(store, repo, *, force=False):
     cached = {item['id']: item for item in data.get('targets', [])} if valid and not force else {}
     tools_error = ''
     if not reason and modules:
-        try: builds.active(store)
+        try: active_tools()
         except ValueError as error: tools_error = str(error)
     result = []
     for module in modules:
@@ -237,7 +290,7 @@ def view(store, repo, *, force=False):
         elif module.get('supported') is False: item = state('blocked', module.get('reason', 'This build target is not supported.'))
         elif item['state'] == 'ready' and tools_error: item = state('blocked', tools_error)
         elif item['state'] == 'ready':
-            try: builds.inputs(store, {'name': repo['name'], 'target': module['id']})
+            try: validate_inputs(module['id'])
             except (ValueError, KeyError) as error: item = state('blocked', str(error))
         if running: item = state('running', 'Build and GitHub upload in progress.')
         result.append(dict(item, id=module['id'], name=module['name'], kind=module['kind'], version=module['version'],

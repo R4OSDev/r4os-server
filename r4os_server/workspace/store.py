@@ -1,5 +1,5 @@
 """Shared, transactional state for the private WebApp and its separate worker."""
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 import json
 from pathlib import Path
@@ -33,6 +33,27 @@ class Conflict(ValueError):
 
 class NoUpdates(ValueError):
     """Update all has no eligible targets in the current repository snapshot."""
+
+
+def require_available(repo, connection):
+    if connection['status'] != 'ready':
+        raise Conflict('This repository\'s connection is being deleted.')
+    if not repo['enabled'] or not repo['listed']:
+        raise ValueError(repo['display_name'] + ': enable this repository in Connections before using it.')
+    if not repo['available']:
+        raise ValueError(repo['unavailable_reason'])
+    return repo
+
+
+def resolve_source(name, connection_id, repositories, require_repository):
+    """Find one listed owner name, falling back only to the main connection."""
+    for scope in dict.fromkeys((connection_id, 'main')):
+        matches = [repo for repo in repositories(scope) if repo['display_name'] == name and repo['listed']]
+        if len(matches) == 1:
+            return require_repository(matches[0]['name'])
+        if matches:
+            break
+    raise ValueError(name + ': enable the required source repository in Connections.')
 
 
 def affects_repository(job, repo):
@@ -90,6 +111,7 @@ class Store:
                     result TEXT NOT NULL DEFAULT '{}', error TEXT NOT NULL DEFAULT '',
                     cancel INTEGER NOT NULL DEFAULT 0);
                 CREATE INDEX IF NOT EXISTS jobs_status ON jobs(status,created);
+                CREATE INDEX IF NOT EXISTS jobs_subject_kind_created ON jobs(subject,kind,created);
                 CREATE TABLE IF NOT EXISTS release_types(
                     id TEXT PRIMARY KEY, name TEXT NOT NULL COLLATE NOCASE UNIQUE,
                     description TEXT NOT NULL, base TEXT NOT NULL,
@@ -154,8 +176,8 @@ class Store:
         finally:
             db.close()
 
-    def setting(self, key, default=None):
-        with self.connect() as db:
+    def setting(self, key, default=None, *, db=None):
+        with (self.connect() if db is None else nullcontext(db)) as db:
             row = db.execute("SELECT value FROM kv WHERE key=?", (key,)).fetchone()
         return json.loads(row[0]) if row else default
 
@@ -196,7 +218,7 @@ class Store:
         value.update(available=not bool(reason), unavailable_reason=reason)
         return value
 
-    def repositories(self, connection_id=None, *, enabled_only=True):
+    def repositories(self, connection_id=None, *, enabled_only=True, db=None):
         clauses, args = ['r.name NOT IN (SELECT name FROM core_retirements)'], []
         if connection_id is not None:
             clauses.append("r.connection_id=?")
@@ -204,7 +226,7 @@ class Store:
         if enabled_only:
             clauses.append("r.enabled=1 AND c.status='ready'")
         where = " WHERE " + " AND ".join(clauses) if clauses else ""
-        with self.connect() as db:
+        with (self.connect() if db is None else nullcontext(db)) as db:
             rows = db.execute("SELECT " + REPOSITORY_FIELDS + " FROM repositories r JOIN connections c ON c.id=r.connection_id" + where + " ORDER BY r.name COLLATE NOCASE", args).fetchall()
         return [self.repository_record(row) for row in rows]
 
@@ -219,23 +241,11 @@ class Store:
     def require_repository(self, name):
         from .connections import get
         repo = self.repository(name)
-        connection = get(self, repo["connection_id"])
-        if connection["status"] != "ready":
-            raise Conflict("This repository's connection is being deleted.")
-        if not repo["enabled"] or not repo["listed"]:
-            raise ValueError(repo["display_name"] + ": enable this repository in Connections before using it.")
-        if not repo["available"]:
-            raise ValueError(repo["unavailable_reason"])
-        return repo
+        return require_available(repo, get(self, repo['connection_id']))
 
     def source_repository(self, name, connection_id="main"):
         """Resolve declared owner names inside an explicit connection, never globally."""
-        matches = [repo for repo in self.repositories(connection_id) if repo["display_name"] == name and repo["listed"]]
-        if not matches and connection_id != "main":
-            return self.source_repository(name, "main")
-        if len(matches) != 1:
-            raise ValueError(name + ": enable the required source repository in Connections.")
-        return self.require_repository(matches[0]["name"])
+        return resolve_source(name, connection_id, self.repositories, self.require_repository)
 
     def local(self, name, value):
         with self.connect() as db:
@@ -390,14 +400,14 @@ class Store:
             clauses.append(categories[category])
         return (" WHERE " + " AND ".join(clauses) if clauses else ""), args
 
-    def jobs(self, subject=None, limit=30, *, category="all", offset=0):
+    def jobs(self, subject=None, limit=30, *, category="all", offset=0, db=None):
         where, args = self.job_filter(subject, category)
-        with self.connect() as db:
+        with (self.connect() if db is None else nullcontext(db)) as db:
             rows = db.execute("SELECT * FROM jobs" + where + " ORDER BY created DESC,rowid DESC LIMIT ? OFFSET ?", args + [limit, offset]).fetchall()
         return [self.job_record(row) for row in rows]
 
-    def active_jobs(self):
-        with self.connect() as db:
+    def active_jobs(self, *, db=None):
+        with (self.connect() if db is None else nullcontext(db)) as db:
             rows = db.execute("SELECT * FROM jobs WHERE status IN ('queued','running') ORDER BY created,rowid").fetchall()
         return [self.job_record(row) for row in rows]
 

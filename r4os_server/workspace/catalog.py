@@ -322,40 +322,44 @@ def reconcile_missing(store):
             store.local(repo["name"], {"status": "missing", "directory": directory, "path": store.project_root + "/Repositories/" + directory})
 
 
-def inspect(context, name, remote=True):
+def inspect_checkout(context, repo, target):
     store = context.store
-    repo = store.require_repository(name)
-    target = repository_path(store, repo)
     previous = repo["local"]
     directory = layout.directory(store, repo)
     local = {"status": "missing", "directory": directory, "path": store.project_root + "/Repositories/" + directory}
     if not target.exists():
-        store.local(name, local)
         return local
     if target.is_symlink() or not (target / ".git").is_dir():
         local.update(status="conflict", detail="The destination is not a managed Git checkout.")
-        store.local(name, local)
         return local
     origin, _ = context.git(target, "remote", "get-url", "origin")
     if origin.strip() != repo["clone_url"]:
         local.update(status="conflict", detail="The remote address differs from the connection catalogue.")
-        store.local(name, local)
         return local
     head, code = context.git(target, "rev-parse", "--verify", "HEAD", check=False)
     if code:
         local.update(status="empty", detail="The repository has no commits yet.")
-        store.local(name, local)
         return local
     branch, _ = context.git(target, "symbolic-ref", "--quiet", "--short", "HEAD", check=False)
     dirty, _ = context.git(target, "status", "--porcelain=v1", "--untracked-files=normal")
-    local.update(commit=head.strip(), branch=branch.strip(), dirty=bool(dirty.strip()), changes=dirty.splitlines()[:40],
+    local.update(status='unknown', commit=head.strip(), branch=branch.strip(), dirty=bool(dirty.strip()), changes=dirty.splitlines()[:40],
                  checked_at=previous.get("checked_at"), remote_commit=previous.get("remote_commit"),
                  modules=previous.get("modules", []), profile=previous.get("profile", {}))
     if local["dirty"]:
         local.update(status="modified", detail="Local changes have been preserved.")
     elif local["branch"] != repo["default_branch"]:
         local.update(status="diverged", detail="The local branch differs from the default branch.")
-    elif remote:
+    return local
+
+
+def inspect(context, name, remote=True):
+    store = context.store
+    repo = store.require_repository(name)
+    target = repository_path(store, repo)
+    local = inspect_checkout(context, repo, target)
+    if local['status'] != 'unknown':
+        return save_inspection(context, repo, target, local)
+    if remote:
         try:
             remote_value, _ = context.repository_git(repo, "ls-remote", "--exit-code", repo["clone_url"], "refs/heads/" + repo["default_branch"], quiet=True, timeout=60)
             latest = remote_value.split()[0]
@@ -371,10 +375,18 @@ def inspect(context, name, remote=True):
         local["status"] = "current"
     else:
         local["status"] = "unknown"
+    return save_inspection(context, repo, target, local)
+
+
+def save_inspection(context, repo, target, local):
+    store, name = context.store, repo['name']
+    if local['status'] in ('missing', 'conflict', 'empty'):
+        store.local(name, local)
+        return local
     try:
         from .profiles import scan, validate
         from .core import is_core
-        local.update(validate(context, target, scan(target, repo["display_name"], core_repository=is_core(repo))))
+        local.update(validate(context, target, scan(target, repo["display_name"], core_repository=is_core(repo)), repo=repo))
     except (OSError, ValueError) as error:
         local.update(profile={"ready": False, "reason": str(error)})
     store.local(name, local)
@@ -413,14 +425,54 @@ def download(context, name):
 
 
 def update(context, name):
-    local = inspect(context, name)
-    if local["status"] == "current":
+    repo = context.store.require_repository(name)
+    target = repository_path(context.store, repo)
+    local = inspect_checkout(context, repo, target)
+    if local['status'] == 'unknown':
+        local = update_checkout(context, repo, target, local)
+    save_inspection(context, repo, target, local)
+    if local['status'] != 'current':
+        raise ValueError(local.get('detail') or 'The checkout is not ready for a fast-forward update: ' + local['status'])
+    return local
+
+
+def update_checkout(context, repo, target, local):
+    """Fetch one commit and keep the result tied to that observed branch tip."""
+    try:
+        context.repository_git(repo, '-C', target, 'fetch', '--no-tags', '--no-recurse-submodules',
+                               'origin', 'refs/heads/' + repo['default_branch'], quiet=True, timeout=120)
+        fetched, _ = context.git(target, 'rev-parse', '--verify', 'FETCH_HEAD^{commit}')
+        fetched = fetched.strip()
+        observed_at = now()
+    except (OSError, RuntimeError) as error:
+        local.update(status='unknown', detail=str(error))
         return local
-    if local["status"] != "outdated":
-        raise ValueError(local.get("detail") or "The checkout is not ready for a fast-forward update: " + local["status"])
-    context.phase("Updating repository: " + name)
-    context.git(repository_path(context.store, context.store.repository(name)), "merge", "--ff-only", "--no-edit", "FETCH_HEAD")
-    return inspect(context, name)
+
+    # Fetch can take time. Recheck the checkout before changing its branch.
+    current = context.store.require_repository(repo['name'])
+    identity = ('id', 'connection_id', 'clone_url', 'default_branch', 'directory')
+    if any(current[key] != repo[key] for key in identity):
+        raise Conflict('The repository changed while its update was being fetched. Refresh and retry.')
+    local = inspect_checkout(context, repo, target)
+    observed = {'remote_commit': fetched, 'checked_at': observed_at}
+    if local['status'] != 'unknown':
+        local.update(observed)
+        return local
+    if local['commit'] == fetched:
+        return dict(local, status='current', **observed)
+    _, behind = context.git(target, 'merge-base', '--is-ancestor', local['commit'], fetched, check=False)
+    if behind != 0:
+        _, ahead = context.git(target, 'merge-base', '--is-ancestor', fetched, local['commit'], check=False)
+        return dict(local, status='ahead' if ahead == 0 else 'diverged', **observed)
+    context.phase('Updating repository: ' + repo['name'])
+    context.git(target, 'merge', '--ff-only', '--no-edit', fetched)
+    local = inspect_checkout(context, repo, target)
+    if local['status'] == 'unknown':
+        if local['commit'] == fetched:
+            local['status'] = 'current'
+        else:
+            local['detail'] = 'The checkout changed after the fast-forward update.'
+    return dict(local, **observed)
 
 
 def update_selected(context, targets, connection_id=None):
