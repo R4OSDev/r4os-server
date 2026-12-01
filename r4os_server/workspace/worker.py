@@ -8,7 +8,7 @@ import signal
 import threading
 import time
 
-from . import catalog, connections, layout
+from . import catalog, connections, layout, schedules
 from .process import Context, Cancelled, scrub
 from .store import Store, now, FOLDERS
 
@@ -169,10 +169,16 @@ def main():
     if args.once:
         once(store)
         return
-    while True:
-        store.set("worker", {"heartbeat": time.time(), "job": None})
-        if not once(store):
-            time.sleep(1)
+    stopped = threading.Event()
+    scheduler = schedules.start(store, stopped)
+    try:
+        while True:
+            store.set("worker", {"heartbeat": time.time(), "job": None})
+            if not once(store):
+                time.sleep(1)
+    finally:
+        stopped.set()
+        scheduler.join(timeout=35)
 
 
 if __name__ == "__main__":

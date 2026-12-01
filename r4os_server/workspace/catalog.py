@@ -148,20 +148,23 @@ def refresh(context, connection_id="main", *, inspect_local=True):
     return {"count": len(found), "connection_id": connection_id}
 
 
-def request_refresh_all(store):
-    with store.connect() as db:
-        db.execute('BEGIN IMMEDIATE')
-        selected=[dict(row) for row in db.execute("SELECT id,revision FROM connections WHERE status='ready' ORDER BY id")]
-        payload={'connections':selected}
-        prior=db.execute("""SELECT * FROM jobs p WHERE p.kind='refresh_all' AND
-            (p.status IN ('queued','running') OR EXISTS(SELECT 1 FROM jobs j
-             WHERE json_extract(j.payload,'$.batch_id')=p.id AND j.status IN ('queued','running')))
-            ORDER BY p.created DESC,p.rowid DESC LIMIT 1""").fetchone()
-        if prior:
-            job=store.job_record(prior)
-            if job['payload']==payload and not job['cancel']: return job
-            raise Conflict('A refresh batch is already active. Wait for it to finish.')
-        return store.enqueue('refresh_all',payload=payload,connection=db)
+def request_refresh_all(store, *, connection=None):
+    if connection is None:
+        with store.connect() as db:
+            db.execute('BEGIN IMMEDIATE')
+            return request_refresh_all(store, connection=db)
+    db = connection
+    selected=[dict(row) for row in db.execute("SELECT id,revision FROM connections WHERE status='ready' ORDER BY id")]
+    payload={'connections':selected}
+    prior=db.execute("""SELECT * FROM jobs p WHERE p.kind='refresh_all' AND
+        (p.status IN ('queued','running') OR EXISTS(SELECT 1 FROM jobs j
+         WHERE json_extract(j.payload,'$.batch_id')=p.id AND j.status IN ('queued','running')))
+        ORDER BY p.created DESC,p.rowid DESC LIMIT 1""").fetchone()
+    if prior:
+        job=store.job_record(prior)
+        if job['payload']==payload and not job['cancel']: return job
+        raise Conflict('A refresh batch is already active. Wait for it to finish.')
+    return store.enqueue('refresh_all',payload=payload,connection=db)
 
 
 def refresh_all(context):

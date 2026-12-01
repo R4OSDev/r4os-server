@@ -1,6 +1,7 @@
 """Focused workspace contracts: real Git preservation, imports and private routes."""
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
+from datetime import datetime
 from email.message import Message
 import json
 import hashlib
@@ -11,12 +12,14 @@ import signal
 import sqlite3
 import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 from types import SimpleNamespace
 
-from r4os_server.workspace import catalog, releases, testconfigs, connections, layout, repo_metadata, worker
+from r4os_server.workspace import catalog, releases, testconfigs, connections, layout, repo_metadata, worker, schedules
 from r4os_server.workspace.process import Context
 from r4os_server.workspace.store import Conflict, Store, under
 from r4os_server.workspace.builds import private_libraries
@@ -94,6 +97,106 @@ class WorkspaceTests(unittest.TestCase):
                     "clone_url": url or "https://github.com/R4OSDev/" + name + ".git", "default_branch": "main"}
         with self.store.connect() as db:
             db.execute("INSERT INTO repositories(name,github_id,metadata) VALUES(?,?,?)", (name, 10, json.dumps(metadata)))
+
+    def test_schedule_calendar_initial_creation_and_latest_missed_occurrence(self):
+        at = datetime.fromisoformat
+        initial = at('2026-12-01T22:30:00+00:00')
+        schedules.ensure_defaults(self.store, initial)
+        first = schedules.snapshot(self.store, initial)['schedules']
+        self.assertEqual([s['next_run'] for s in first],
+                         ['2026-12-01T23:00:00+00:00', '2026-12-02T00:00:00+00:00'])
+        schedules.ensure_defaults(Store(self.store.root), at('2026-12-05T04:00:00+00:00'))
+        self.assertEqual(schedules.snapshot(self.store, initial)['schedules'], first)
+        schedules.tick(self.store, at('2026-12-01T22:59:59+00:00'))
+        self.assertEqual(self.store.job_count(), 0)
+        schedules.tick(self.store, at('2026-12-05T04:00:00+00:00'))
+        with self.store.connect() as db:
+            self.assertEqual([r[0] for r in db.execute('SELECT DISTINCT local_date FROM scheduled_runs')], ['2026-12-05'])
+        self.assertEqual(self.store.job_count(), 1)  # Update waits for the refresh.
+        # Local daily times stay fixed across the 23- and 25-hour DST days.
+        for when, before, expected in (
+            ('00:00', '2026-03-28T23:00:00+00:00', '2026-03-29T22:00:00+00:00'),
+            ('01:00', '2026-03-29T00:00:00+00:00', '2026-03-29T23:00:00+00:00'),
+            ('00:00', '2026-10-24T22:00:00+00:00', '2026-10-25T23:00:00+00:00'),
+            ('01:00', '2026-10-24T23:00:00+00:00', '2026-10-26T00:00:00+00:00')):
+            self.assertEqual(schedules.stamp(schedules.next_run({'time_of_day':when,'timezone':'Europe/Berlin'}, at(before))), expected)
+
+    def test_scheduled_dispatch_is_atomic_and_uses_manual_job_selection(self):
+        at = datetime.fromisoformat
+        self.seed('example')
+        self.store.local('example', {'status':'outdated','commit':'a'*40})
+        schedules.ensure_defaults(self.store, at('2026-12-01T22:30:00+00:00'))
+        due = at('2026-12-01T23:00:00+00:00')
+        enqueue = self.store.enqueue
+        def interrupted(*args, **kwargs):
+            enqueue(*args, **kwargs)
+            raise RuntimeError('Simulated crash after queue insert')
+        with patch.object(self.store, 'enqueue', side_effect=interrupted):
+            with self.assertRaises(RuntimeError): schedules.tick(self.store, due)
+        self.assertEqual(self.store.job_count(), 0)
+        self.assertTrue(all(s['last_run'] is None for s in schedules.snapshot(self.store, due)['schedules']))
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda _:schedules.tick(self.store, due), range(6)))
+        self.assertEqual(self.store.job_count(), 1)
+        parent = self.store.active_jobs()[0]
+        self.assertEqual(catalog.request_refresh_all(self.store)['id'], parent['id'])
+        update_time = at('2026-12-02T00:00:00+00:00')
+        schedules.tick(self.store, update_time)
+        self.assertEqual(schedules.snapshot(self.store, update_time)['schedules'][1]['last_run']['status'], 'waiting')
+        # A completed batch parent still has to wait for its individual refreshes.
+        self.store.change_job(parent['id'], status='running')
+        child = self.store.enqueue('refresh', 'example', {'batch_id':parent['id'],'connection_id':'main','connection_revision':1})
+        self.store.change_job(parent['id'], status='completed')
+        schedules.tick(self.store, update_time)
+        state = schedules.snapshot(self.store, update_time)['schedules']
+        self.assertEqual(state[0]['last_run']['status'], 'running')
+        self.assertEqual(state[1]['last_run']['status'], 'waiting')
+        self.store.change_job(child['id'], status='completed')
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            list(pool.map(lambda _:schedules.tick(Store(self.store.root), update_time), range(6)))
+        updates = [j for j in self.store.jobs() if j['kind']=='update_all']
+        self.assertEqual(len(updates), 1)
+        self.assertEqual([t['name'] for t in updates[0]['payload']['targets']], ['example'])
+        self.assertEqual(self.store.enqueue('update_all')['id'], updates[0]['id'])
+        self.store.change_job(updates[0]['id'], status='completed', result={'failed':1})
+        self.assertEqual(schedules.snapshot(self.store, update_time)['schedules'][1]['last_run']['status'], 'incomplete')
+        self.store.local('example', {'status':'current','commit':'b'*40})
+        schedules.tick(self.store, at('2026-12-02T23:00:00+00:00'))
+        tomorrow_refresh = next(j for j in self.store.active_jobs() if j['kind']=='refresh_all')
+        self.store.change_job(tomorrow_refresh['id'], status='completed')
+        schedules.tick(self.store, at('2026-12-03T00:00:00+00:00'))
+        last = schedules.snapshot(self.store, at('2026-12-03T00:00:00+00:00'))['schedules'][1]['last_run']
+        self.assertEqual(last['status'], 'skipped'); self.assertEqual(last['detail'], 'No updates available.')
+        self.assertIsNone(last['job_id'])
+        count = self.store.job_count()
+        schedules.ensure_defaults(Store(self.store.root), at('2026-12-03T00:01:00+00:00'))
+        schedules.tick(self.store, at('2026-12-03T00:01:00+00:00'))
+        schedules.tick(self.store, update_time)  # Clock rollback cannot replay a day.
+        self.assertEqual(self.store.job_count(), count)
+
+    def test_schedule_clock_enqueues_while_worker_is_busy(self):
+        initial = datetime.fromisoformat('2026-12-01T22:30:00+00:00')
+        due = datetime.fromisoformat('2026-12-01T23:00:00+00:00')
+        schedules.ensure_defaults(self.store, initial)
+        job = self.store.enqueue('github_status', 'long-running-fixture')
+        busy, release, stopped = threading.Event(), threading.Event(), threading.Event()
+        def work(context):
+            busy.set()
+            if not release.wait(5): raise AssertionError('Fixture worker was not released')
+            return {}
+        with patch.object(worker, 'execute', side_effect=work), patch.object(schedules, 'clock', return_value=due), patch.object(schedules, 'INTERVAL', .02):
+            thread = threading.Thread(target=worker.once, args=(self.store,))
+            thread.start()
+            self.assertTrue(busy.wait(3))
+            timer = schedules.start(self.store, stopped)
+            try:
+                deadline = time.monotonic() + 3
+                while self.store.job_count() < 2 and time.monotonic() < deadline: stopped.wait(.02)
+                self.assertEqual(self.store.job(job['id'])['status'], 'running')
+                self.assertEqual([j['kind'] for j in self.store.active_jobs()], ['github_status','refresh_all'])
+            finally:
+                stopped.set(); release.set(); timer.join(3); thread.join(3)
+        self.assertFalse(timer.is_alive()); self.assertFalse(thread.is_alive())
 
     def connection_catalog(self, owner, key, entries):
         items = [{"name": name, "id": number, "owner": {"login": owner}, "private": False, "default_branch": "main"} for name, number in entries]

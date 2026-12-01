@@ -105,7 +105,7 @@ window.R4 = (() => {
     return {state,request};
   })();
   ui.side = (ctx,items) => {
-    const label={apps:'Apps',updates:'Update Center',benchmarks:'Benchmarks',repositories:'Repositories',settings:'Settings'}[ctx.view];
+    const label={apps:'Apps',updates:'Update Center',benchmarks:'Benchmarks',repositories:'Repositories',jobs:'Jobs',settings:'Settings'}[ctx.view];
     document.querySelector('.submenu-column:not(.third-column)').innerHTML='<nav class="secondary-navigation" aria-label="'+esc(label)+' views">'+items.map(([id,label])=>'<a class="sub-item" href="#'+ctx.view+'/'+id+'"'+(ctx.sub===id?' aria-current="page"':'')+'>'+esc(label)+'</a>').join('')+'</nav>';
   };
   ui.context = (ctx,items=[]) => {
@@ -137,7 +137,7 @@ window.R4 = (() => {
     const parts=location.hash.slice(1).split('/');
     let view=parts[0] || 'apps';if(!['apps','updates','benchmarks','repositories','jobs','settings'].includes(view)) view='apps';
     let leaf='';try{leaf=decodeURIComponent(parts[2] || '');}catch{}
-    const ctx={view,sub:parts[1] || (view==='benchmarks'?'spectra':view==='settings'?'registration':'overview'),leaf,generation:++ui.generation};ui.current=ctx;
+    const ctx={view,sub:parts[1] || (view==='benchmarks'?'spectra':view==='settings'?'registration':view==='jobs'?'active':'overview'),leaf,generation:++ui.generation};ui.current=ctx;
     for(const link of document.querySelectorAll('[data-view]')) {if(link.dataset.view===view)link.setAttribute('aria-current','page');else link.removeAttribute('aria-current');}
     const label={apps:'Apps',updates:'Updates',benchmarks:'Benchmarks',repositories:'Repositories',jobs:'Jobs',settings:'Settings'}[view];document.title=label+' – R4OS Server';content.setAttribute('aria-label','Workspace: '+label);
     document.querySelector('.submenu-column').innerHTML='';ui.context(ctx);

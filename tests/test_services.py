@@ -198,8 +198,11 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(self.request('GET','/catalog',server=self.updates)[0],403)
 
     def test_global_jobs_include_both_queues_without_recent_job_limit(self):
+        import sqlite3
         from WebApp.server import create_server
+        from r4os_server.workspace import schedules
         web=self.start(create_server(replace(self.config,updates_port=self.updates.server_port),port=0))
+        schedules.ensure_defaults(web.workspace)
         for number in range(40):web.workspace.enqueue('github_status','fixture-'+str(number))
         with self.updates.uploads.store._connect() as db:
             for number,status in enumerate(('receiving','queued','validating','valid')):
@@ -211,10 +214,20 @@ class ServiceTests(unittest.TestCase):
         self.assertEqual(len({job['key'] for job in value['jobs']}),43)
         self.assertEqual(sum(job['source']=='updates' for job in value['jobs']),3)
         self.assertEqual(self.request('GET','/api/jobs',headers={'Host':'invalid.example'},server=web)[0],403)
+        with patch.object(web.workspace,'enqueue',side_effect=AssertionError('Schedule GET enqueued work')):
+            for _ in range(2):
+                status,planned,_=self.request('GET','/api/jobs/scheduled',server=web)
+                self.assertEqual(status,200);self.assertEqual(len(planned['schedules']),2)
+                self.assertEqual([s['time_of_day'] for s in planned['schedules']],['00:00','01:00'])
+                self.assertTrue(all(s['last_run'] is None for s in planned['schedules']))
+            self.assertEqual(self.request('HEAD','/api/jobs/scheduled',server=web)[0],200)
+        self.assertEqual(self.request('GET','/api/jobs/scheduled',headers={'Host':'invalid.example'},server=web)[0],403)
+        self.assertEqual(self.request('POST','/api/jobs/scheduled',data={},headers={'X-R4OS-Request':'1'},server=web)[0],404)
+        with patch.object(web.workspace,'connect',side_effect=sqlite3.OperationalError('Fixture unavailable')):
+            self.assertEqual(self.request('GET','/api/jobs/scheduled',server=web)[0],503)
         with patch.object(self.updates.uploads,'active',side_effect=ValueError('Fixture unavailable')):
             partial=self.request('GET','/api/jobs',server=web)[1]
         self.assertFalse(partial['complete']);self.assertIsNone(partial['count']);self.assertEqual(partial['known_count'],40)
-        import sqlite3
         with patch.object(web.workspace,'active_jobs',side_effect=sqlite3.OperationalError('Fixture unavailable')):
             partial=self.request('GET','/api/jobs',server=web)[1]
         self.assertFalse(partial['sources']['workspace']);self.assertEqual(partial['known_count'],3)

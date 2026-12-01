@@ -31,6 +31,10 @@ class Conflict(ValueError):
     """A stale edit or an operation blocked by an existing reference."""
 
 
+class NoUpdates(ValueError):
+    """Update all has no eligible targets in the current repository snapshot."""
+
+
 def affects_repository(job, repo):
     if job['kind']=='refresh_all':
         return any(item['id']==repo['connection_id'] for item in job['payload'].get('connections',[]))
@@ -108,6 +112,8 @@ class Store:
             initialize_sdks(db)
             from .sdk_projects import initialize as initialize_sdk_projects
             initialize_sdk_projects(db)
+            from .schedules import initialize as initialize_schedules
+            initialize_schedules(db)
             columns = {row["name"] for row in db.execute("PRAGMA table_info(release_types)")}
             migrate_tests = "test_configuration" not in columns
             if migrate_tests:
@@ -334,7 +340,7 @@ class Store:
                 if update_candidate(repo):
                     targets.append({"name": repo["name"], "connection_id": repo["connection_id"], "github_id": row["github_id"]})
             if not targets:
-                raise ValueError("No known updates are available. Use Refresh to check repository status.")
+                raise NoUpdates("No known updates are available. Use Refresh to check repository status.")
             payload["targets"] = targets
         key = uuid.uuid4().hex
         db.execute("INSERT INTO jobs(id,kind,subject,payload,status,created) VALUES(?,?,?,?,?,?)",

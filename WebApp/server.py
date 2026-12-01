@@ -172,6 +172,13 @@ class WebAppHandler(Handler):
             if path == '/api/jobs' and self.command in ('GET','HEAD'):
                 from r4os_server.workspace.jobs import snapshot
                 return self.json(200,snapshot(self))
+            if path == '/api/jobs/scheduled' and self.command in ('GET','HEAD'):
+                import sqlite3
+                from r4os_server.workspace.schedules import snapshot
+                try:
+                    return self.json(200,snapshot(self.server.workspace))
+                except sqlite3.Error:
+                    raise HTTPError(503, 'backend_unavailable') from None
             if path.startswith("/api/repositories/"):
                 from r4os_server.workspace.api import dispatch
                 return dispatch(self)
